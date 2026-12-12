@@ -1429,6 +1429,10 @@
       if (anchor.textContent !== caption) anchor.textContent = caption;
       anchor.setAttribute('href', href);
       if (bookmark) anchor.setAttribute('data-docsets-code-bookmark', bookmark);
+      else {
+        anchor.removeAttribute('data-docsets-code-bookmark');
+        anchor.classList.remove('docsets-code-bookmark');
+      }
       editor.synchronizeValues();
       editor.events.fire('change', editor.value);
       return true;

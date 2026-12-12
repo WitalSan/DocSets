@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -24,20 +28,26 @@ namespace DocSets
             "vl:firstVisibleLineOffset", "x:selectedText"
         };
 
-        private readonly TextBox _caption = new TextBox { Dock = DockStyle.Fill };
-        private readonly TextBox _address = new TextBox { Dock = DockStyle.Fill };
+        private static readonly string[] _kinds = { "url", "symbol", "file", "bookmark", "code" };
+        private static readonly string[] _bookmarkTypes = { "Symbol", "File", "Pin" };
+
         private readonly Label _error = new Label { AutoSize = true, ForeColor = Color.Firebrick };
         private readonly Scintilla _json;
-        private readonly string _internalKind;
-        private readonly string _internalTarget;
-        private readonly bool _bookmarkInAttribute;
-        private readonly bool _editingEmbeddedBookmark;
+        private readonly TabControl _tabs = new TabControl { Dock = DockStyle.Fill };
+        private readonly TabPage _uiTab = new TabPage("UI");
+        private readonly string _originalHref;
+        private readonly string _originalTarget;
+        private readonly Func<string, DocumentLink, Task<DocumentLink>> _resolveTarget;
+        private readonly Dictionary<string, JObject> _drafts = new Dictionary<string, JObject>();
+        private JObject _data;
+        private string _uiText;
 
-        public string Caption => _caption.Text;
+        public string Caption { get; private set; }
         public string Href { get; private set; }
         public string Bookmark { get; private set; }
 
-        public NoteLinkDialog(string href, string caption, string payload, string target)
+        public NoteLinkDialog(string href, string caption, string payload, string target,
+            Func<string, DocumentLink, Task<DocumentLink>> resolveTarget = null)
         {
             SuspendLayout();
             Text = "Редактирование ссылки";
@@ -48,58 +58,53 @@ namespace DocSets
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96, 96);
             Font = SystemFonts.MessageBoxFont;
-            _caption.Text = caption;
-            _address.Text = href;
-            Href = href;
-            _bookmarkInAttribute = !string.IsNullOrEmpty(payload);
-            payload = _bookmarkInAttribute ? payload : GetPayload(href);
-            var separator = target?.IndexOf(':') ?? -1;
-            if (separator > 0)
-            {
-                var kind = target.Substring(0, separator);
-                if (kind == "symbol" || kind == "file" || kind == "bookmark")
-                {
-                    _internalKind = kind;
-                    _internalTarget = target.Substring(separator + 1);
-                }
-            }
+            _originalHref = href;
+            _originalTarget = target;
+            _resolveTarget = resolveTarget;
+            _data = CreateLinkData(href, caption, payload, target);
+            ClientSize = new Size(720, 560);
+            MinimumSize = new Size(480, 320);
 
             var layout = new TableLayoutPanel
             {
                 ColumnCount = 1, Dock = DockStyle.Fill, Padding = new Padding(12)
             };
             Controls.Add(layout);
-            AddRow(layout, new Label { Text = "Подпись", AutoSize = true });
-            AddRow(layout, _caption);
-            if (string.IsNullOrEmpty(payload) && _internalKind == null)
+            _json = new Scintilla { Dock = DockStyle.Fill, TabWidth = 2, UseTabs = false };
+            _json.Name = "LinkJson";
+            _tabs.Name = "LinkTabs";
+            _json.Styles[Style.Default].Font = "Consolas";
+            _json.Styles[Style.Default].Size = 11;
+            _json.StyleClearAll();
+            _json.LexerName = "json";
+            _json.Styles[Style.Json.PropertyName].ForeColor = Color.DarkBlue;
+            _json.Styles[Style.Json.String].ForeColor = Color.Brown;
+            _json.Styles[Style.Json.Number].ForeColor = Color.DarkGreen;
+            _json.Styles[Style.Json.Keyword].ForeColor = Color.Blue;
+            _json.Margins[0].Type = MarginType.Number;
+            Shown += (_, __) => UpdateLineNumberWidth();
+            _json.DpiChangedAfterParent += (_, __) => UpdateLineNumberWidth();
+            WriteText();
+            var textTab = new TabPage("Text");
+            textTab.Controls.Add(_json);
+            _tabs.TabPages.Add(textTab);
+            _tabs.TabPages.Add(_uiTab);
+            _tabs.Selecting += (_, args) =>
             {
-                ClientSize = new Size(620, 201);
-                AddRow(layout, new Label { Text = "Адрес", AutoSize = true });
-                AddRow(layout, _address);
-            }
-            else
-            {
-                ClientSize = new Size(700, 500);
-                MinimumSize = new Size(480, 320);
-                AddRow(layout, new Label { Text = "Данные ссылки (JSON)", AutoSize = true });
-                _json = new Scintilla { Dock = DockStyle.Fill, TabWidth = 2, UseTabs = false };
-                _json.Styles[Style.Default].Font = "Consolas";
-                _json.Styles[Style.Default].Size = 11;
-                _json.StyleClearAll();
-                _json.LexerName = "json";
-                _json.Styles[Style.Json.PropertyName].ForeColor = Color.DarkBlue;
-                _json.Styles[Style.Json.String].ForeColor = Color.Brown;
-                _json.Styles[Style.Json.Number].ForeColor = Color.DarkGreen;
-                _json.Styles[Style.Json.Keyword].ForeColor = Color.Blue;
-                _json.Margins[0].Type = MarginType.Number;
-                Shown += (_, __) => UpdateLineNumberWidth();
-                _json.DpiChangedAfterParent += (_, __) => UpdateLineNumberWidth();
-                _json.Text = (string.IsNullOrEmpty(payload)
-                    ? new JObject { ["kind"] = _internalKind, ["target"] = _internalTarget }
-                    : DecodeBookmark(payload)).ToString(Formatting.Indented);
-                _editingEmbeddedBookmark = !string.IsNullOrEmpty(payload);
-                AddRow(layout, _json, SizeType.Percent);
-            }
+                if (args.TabPage == _uiTab)
+                    args.Cancel = !TryApply(() =>
+                    {
+                        if (_json.Text != _uiText)
+                        {
+                            var data = ReadJson(_json.Text);
+                            ValidateFields(data, false);
+                            _drafts[(string)_data["kind"]] = _data;
+                            _data = data;
+                        }
+                        BuildFields();
+                    });
+            };
+            AddRow(layout, _tabs, SizeType.Percent);
             AddRow(layout, _error);
             var buttons = new FlowLayoutPanel
             {
@@ -121,6 +126,302 @@ namespace DocSets
             _json.Margins[0].Width = _json.TextWidth(Style.LineNumber, "99999");
         }
 
+        private static JObject CreateLinkData(string href, string caption, string payload, string target)
+        {
+            payload = string.IsNullOrEmpty(payload) ? GetPayload(href) : payload;
+            if (!string.IsNullOrEmpty(payload))
+            {
+                var data = DecodeBookmark(payload);
+                data.AddFirst(new JProperty("caption", caption ?? ""));
+                data.AddFirst(new JProperty("kind", "code"));
+                return data;
+            }
+
+            var separator = target?.IndexOf(':') ?? -1;
+            var kind = separator > 0 ? target.Substring(0, separator) : "";
+            if (kind != "symbol" && kind != "bookmark" && kind != "file")
+                return new JObject { ["kind"] = "url", ["caption"] = caption ?? "", ["target"] = href };
+
+            var value = target.Substring(separator + 1);
+            var dataForTarget = new JObject { ["kind"] = kind, ["caption"] = caption ?? "" };
+            if (kind == "symbol" || kind == "file")
+            {
+                var parts = value.Split(new[] { '|' }, kind == "symbol" ? 3 : 2);
+                if (parts.Length == 3 || (kind == "file" && parts.Length == 2))
+                    dataForTarget["sourceId"] = parts[0];
+                if (kind == "symbol" && parts.Length >= 2)
+                    dataForTarget["project"] = parts[parts.Length - 2];
+                value = parts[parts.Length - 1];
+            }
+            dataForTarget["target"] = value;
+            return dataForTarget;
+        }
+
+        private void WriteText()
+        {
+            _uiText = _data.ToString(Formatting.Indented);
+            _json.Text = _uiText;
+            _error.Text = "";
+        }
+
+        private void BuildFields()
+        {
+            foreach (var old in _uiTab.Controls.Cast<Control>().ToArray())
+                old.Dispose();
+            var fields = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(8)
+            };
+            _uiTab.Controls.Add(fields);
+
+            var kind = (string)_data["kind"];
+            var kindChoice = CreateChoice("kind", _kinds,
+                new[] { "URL", "Символ", "Файл", "Закладка DocSets", "Выделенный фрагмент кода" },
+                kind, async value => await ChangeKindAsync(value));
+            var kindRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+            kindRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            kindRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            kindRow.Controls.Add(new Label
+            {
+                Text = "Тип ссылки:", AutoSize = true, Anchor = AnchorStyles.Left
+            }, 0, 0);
+            kindRow.Controls.Add(kindChoice, 1, 0);
+            AddRow(fields, kindRow);
+            var properties = new List<PropertyDescriptor>();
+            var grid = new PropertyGrid
+            {
+                Name = "LinkProperties", Dock = DockStyle.Fill,
+                ToolbarVisible = false, HelpVisible = false,
+                PropertySort = PropertySort.Categorized
+            };
+
+            void AddProperty(JObject data, string key, string label, string category,
+                Type type, int minimum = 0)
+            {
+                properties.Add(new LinkProperty(data, key, label, category, type, minimum, WriteText));
+            }
+
+            const string general = "Ссылка";
+            AddProperty(_data, "caption", "Подпись", general, typeof(string));
+            if (kind != "code")
+            {
+                if (kind == "symbol" || kind == "file")
+                    AddProperty(_data, "sourceId", "Источник", general, typeof(string));
+                if (kind == "symbol")
+                    AddProperty(_data, "project", "Проект", general, typeof(string));
+                var label = kind == "symbol" ? "Символ" : kind == "file" ? "Путь к файлу" :
+                    kind == "bookmark" ? "Идентификатор закладки (и якорь)" : "Адрес";
+                AddProperty(_data, "target", label, general, typeof(string));
+                grid.SelectedObject = new LinkProperties(properties);
+                AddRow(fields, grid, SizeType.Percent);
+                return;
+            }
+
+            var beforeDefaults = _data.ToString(Formatting.Indented);
+            if (_data["type"] == null) _data["type"] = "Symbol";
+            AddProperty(_data, "type", "Тип закладки кода", general, typeof(CodeBookmarkType));
+            AddProperty(_data, "sourceId", "Источник", general, typeof(string));
+            AddProperty(_data, "project", "Проект", general, typeof(string));
+            AddProperty(_data, "symbol", "Символ", general, typeof(string));
+            AddProperty(_data, "path", "Путь к файлу", general, typeof(string));
+            AddProperty(_data, "line", "Строка", general, typeof(int), 1);
+            AddProperty(_data, "column", "Столбец", general, typeof(int), 1);
+            var state = _data["editorState"] as JObject;
+            if (state == null)
+            {
+                state = new JObject();
+                _data["editorState"] = state;
+            }
+            const string selection = "Положение и выделение";
+            AddProperty(state, "caretLineOffset", "Смещение строки курсора", selection, typeof(int), int.MinValue);
+            AddProperty(state, "caretColumn", "Столбец курсора", selection, typeof(int), 1);
+            AddProperty(state, "selectionStartLineOffset", "Смещение строки начала выделения", selection, typeof(int), int.MinValue);
+            AddProperty(state, "selectionStartColumn", "Столбец начала выделения", selection, typeof(int), 1);
+            AddProperty(state, "selectionEndLineOffset", "Смещение строки конца выделения", selection, typeof(int), int.MinValue);
+            AddProperty(state, "selectionEndColumn", "Столбец конца выделения", selection, typeof(int), 1);
+            AddProperty(state, "firstVisibleLineOffset", "Смещение первой видимой строки", selection, typeof(int), int.MinValue);
+            if (state["selectedText"] == null) state["selectedText"] = "";
+            var selectedText = new TextBox
+            {
+                Name = "selectedText", Dock = DockStyle.Fill, Multiline = true,
+                ScrollBars = ScrollBars.Vertical, Text = (string)state["selectedText"] ?? ""
+            };
+            selectedText.TextChanged += (_, __) => { state["selectedText"] = selectedText.Text; WriteText(); };
+            grid.SelectedObject = new LinkProperties(properties);
+            var split = new SplitContainer
+            {
+                Name = "SelectedTextSplit", Dock = DockStyle.Fill, Orientation = Orientation.Horizontal,
+                Size = new Size(480, 320), FixedPanel = FixedPanel.Panel2,
+                Panel1MinSize = 55, Panel2MinSize = 55, SplitterDistance = 220
+            };
+            var textPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+            AddRow(textPanel, new Label { Text = "Выделенный текст", AutoSize = true });
+            AddRow(textPanel, selectedText, SizeType.Percent);
+            split.Panel1.Controls.Add(grid);
+            split.Panel2.Controls.Add(textPanel);
+            AddRow(fields, split, SizeType.Percent);
+            if (_data.ToString(Formatting.Indented) != beforeDefaults)
+                WriteText();
+        }
+
+        private static ComboBox CreateChoice(string key, string[] values,
+            string[] labels, string current, Action<string> change)
+        {
+            var input = new ComboBox { Name = key, Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+            input.Items.AddRange(labels);
+            input.SelectedIndex = Array.IndexOf(values, current);
+            input.SelectedIndexChanged += (_, __) =>
+            {
+                if (input.SelectedIndex >= 0) change(values[input.SelectedIndex]);
+            };
+            return input;
+        }
+
+        private async Task ChangeKindAsync(string kind)
+        {
+            if (!_tabs.Enabled) return;
+            var previousKind = (string)_data["kind"];
+            if (previousKind == kind) return;
+            var previous = _data;
+            _drafts[previousKind] = previous;
+            _tabs.Enabled = false;
+            var missingPath = false;
+            try
+            {
+                if (!_drafts.TryGetValue(kind, out var draft))
+                {
+                    draft = new JObject { ["kind"] = kind, ["caption"] = (string)previous["caption"] ?? "" };
+                    var target = await ConvertTargetAsync(previousKind, previous, kind);
+                    if (target != null && !string.IsNullOrWhiteSpace(target.Target))
+                    {
+                        draft[kind == "code" ? "path" : "target"] = target.Target;
+                        if (!string.IsNullOrWhiteSpace(target.SourceId)) draft["sourceId"] = target.SourceId;
+                        if (kind == "symbol" && !string.IsNullOrWhiteSpace(target.Project))
+                            draft["project"] = target.Project;
+                    }
+                    else
+                    {
+                        missingPath = kind == "file" && (previousKind == "symbol" || previousKind == "bookmark");
+                    }
+                    if (kind == "code" && previousKind == "symbol")
+                    {
+                        draft["symbol"] = (string)previous["target"];
+                        draft["project"] = (string)previous["project"];
+                    }
+                }
+                if (IsDisposed) return;
+                _data = draft;
+                WriteText();
+                BuildFields();
+                if (missingPath) _error.Text = "Не удалось определить путь автоматически. Укажите его в свойствах.";
+            }
+            catch (Exception exception)
+            {
+                if (IsDisposed) return;
+                _data = previous;
+                BuildFields();
+                _error.Text = exception.Message;
+            }
+            finally
+            {
+                if (!IsDisposed) _tabs.Enabled = true;
+            }
+        }
+
+        private async Task<DocumentLink> ConvertTargetAsync(string previousKind, JObject data, string kind)
+        {
+            var value = (string)data["target"];
+            var sourceId = (string)data["sourceId"];
+            var project = (string)data["project"];
+            if (previousKind == "code")
+            {
+                if (kind == "file") return new DocumentLink { Target = (string)data["path"], SourceId = sourceId };
+                if (kind == "symbol")
+                    return new DocumentLink { Target = (string)data["symbol"], SourceId = sourceId, Project = project };
+            }
+            if (kind == "file" && previousKind == "url" &&
+                Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.IsFile)
+                return new DocumentLink { Target = uri.LocalPath };
+            if (kind == "code" && previousKind == "file")
+                return new DocumentLink { Target = value, SourceId = sourceId };
+            if (_resolveTarget == null) return null;
+            if (previousKind == "symbol" && (kind == "file" || kind == "code"))
+                return await _resolveTarget("file", new DocumentLink
+                {
+                    Kind = DocumentLinkKind.Symbol, Target = value, SourceId = sourceId, Project = project
+                });
+            if (previousKind == "bookmark" && (kind == "file" || kind == "symbol" || kind == "code"))
+                return await _resolveTarget(kind == "code" ? "file" : kind,
+                    new DocumentLink { Kind = DocumentLinkKind.Bookmark, Target = value });
+            return null;
+        }
+
+        private enum CodeBookmarkType { Symbol, File, Pin }
+
+        private sealed class LinkProperties : CustomTypeDescriptor
+        {
+            private readonly PropertyDescriptorCollection _properties;
+
+            public LinkProperties(List<PropertyDescriptor> properties)
+            {
+                _properties = new PropertyDescriptorCollection(properties.ToArray(), true);
+            }
+
+            public override PropertyDescriptorCollection GetProperties() => _properties;
+            public override PropertyDescriptorCollection GetProperties(Attribute[] attributes) => _properties;
+            public override object GetPropertyOwner(PropertyDescriptor descriptor) => this;
+        }
+
+        private sealed class LinkProperty : PropertyDescriptor
+        {
+            private readonly JObject _data;
+            private readonly int _minimum;
+            private readonly Action _changed;
+
+            public LinkProperty(JObject data, string key, string label, string category, Type type,
+                int minimum, Action changed)
+                : base(key, new Attribute[] { new DisplayNameAttribute(label), new CategoryAttribute(category) })
+            {
+                _data = data;
+                _minimum = minimum;
+                _changed = changed;
+                PropertyType = type;
+                if (type == typeof(int) && data[key] == null)
+                    data[key] = Math.Max(0, minimum);
+            }
+
+            public override Type ComponentType => typeof(LinkProperties);
+            public override Type PropertyType { get; }
+            public override bool IsReadOnly => false;
+            public override bool CanResetValue(object component) => false;
+            public override void ResetValue(object component) { }
+            public override bool ShouldSerializeValue(object component) => false;
+
+            public override object GetValue(object component)
+            {
+                if (PropertyType == typeof(int)) return (int)_data[Name];
+                var text = (string)_data[Name] ?? "";
+                return PropertyType == typeof(CodeBookmarkType)
+                    ? (object)Enum.Parse(typeof(CodeBookmarkType), text) : text;
+            }
+
+            public override void SetValue(object component, object value)
+            {
+                if (value is int number)
+                {
+                    if (number < _minimum)
+                        throw new ArgumentOutOfRangeException(nameof(value), $"Значение должно быть не меньше {_minimum}.");
+                    _data[Name] = number;
+                }
+                else
+                {
+                    _data[Name] = value?.ToString() ?? "";
+                }
+                _changed();
+                OnValueChanged(component, EventArgs.Empty);
+            }
+        }
+
         private static JObject DecodeBookmark(string payload)
         {
             var base64 = payload.Replace('-', '+').Replace('_', '/');
@@ -129,7 +430,10 @@ namespace DocSets
             Rename(data, _bookmarkNames, true);
             if (data["editorState"] is JObject state) Rename(state, _editorNames, true);
             if (data["type"]?.Type == JTokenType.Integer)
-                data["type"] = ((BookmarkType)(int)data["type"]).ToString();
+            {
+                var type = (BookmarkType)(int)data["type"];
+                data["type"] = type == BookmarkType.Symbol ? "Symbol" : type.ToString();
+            }
             return data;
         }
 
@@ -142,41 +446,57 @@ namespace DocSets
 
         private void ValidateAndSave()
         {
-            try
+            if (!_tabs.Enabled) return;
+            TryApply(() =>
             {
-                if (_json == null)
+                var data = ReadJson(_json.Text);
+                ValidateFields(data, true);
+                var kind = (string)data["kind"];
+                var target = ((string)data["target"] ?? "").Trim();
+                Caption = (string)data["caption"] ?? "";
+                Bookmark = null;
+                if (kind == "url")
                 {
-                    var href = _address.Text.Trim();
-                    if (href != Href && (!Uri.TryCreate(href, UriKind.Absolute, out var uri) ||
-                        !(uri.Scheme == "http" || uri.Scheme == "https" || uri.Scheme == "file" ||
-                          uri.Scheme == "symbol" || uri.Scheme == "bookmark" || uri.Scheme == "mailto")))
+                    if (target != _originalHref && (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
+                        !(uri.Scheme == "http" || uri.Scheme == "https" || uri.Scheme == "mailto")))
                         throw new FormatException("Укажите допустимый адрес ссылки.");
-                    Href = href;
+                    Href = target;
                 }
-                else if (_editingEmbeddedBookmark)
+                else if (kind == "code")
                 {
-                    var data = ReadJson(_json.Text);
                     ValidateBookmark(data);
+                    data.Remove("kind");
+                    data.Remove("caption");
                     Rename((JObject)data["editorState"], _editorNames, false);
                     Rename(data, _bookmarkNames, false);
                     Bookmark = Convert.ToBase64String(Encoding.UTF8.GetBytes(data.ToString(Formatting.None)))
                         .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-                    Href = BookmarkUrl + (_bookmarkInAttribute
-                        ? DocumentLink.EmbeddedBookmarkPrefix.TrimEnd(':')
-                        : Uri.EscapeDataString(DocumentLink.EmbeddedBookmarkPrefix) + Bookmark);
+                    Href = BookmarkUrl + DocumentLink.EmbeddedBookmarkPrefix.TrimEnd(':');
                 }
                 else
                 {
-                    var data = ReadJson(_json.Text);
-                    if (data["kind"]?.Type != JTokenType.String || (string)data["kind"] != _internalKind)
-                        throw new FormatException($"Для этой ссылки поле kind должно быть «{_internalKind}».");
-                    if (data["target"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)data["target"]))
-                        throw new FormatException("Укажите цель ссылки в поле target.");
-                    var target = ((string)data["target"]).Trim();
-                    if (target != _internalTarget)
-                        Href = "https://docsets.local/" + _internalKind + "/" + Uri.EscapeDataString(target);
+                    var source = ((string)data["sourceId"] ?? "").Trim();
+                    var project = ((string)data["project"] ?? "").Trim();
+                    if (source.Contains("|") || project.Contains("|"))
+                        throw new FormatException("Источник и проект не должны содержать символ |.");
+                    if (kind == "symbol" && (project.Length > 0 || source.Length > 0))
+                        target = project + "|" + target;
+                    if ((kind == "symbol" || kind == "file") && source.Length > 0)
+                        target = source + "|" + target;
+                    Href = kind + ":" + target == _originalTarget ? _originalHref :
+                        "https://docsets.local/" + kind + "/" + Uri.EscapeDataString(target);
                 }
                 DialogResult = DialogResult.OK;
+            });
+        }
+
+        private bool TryApply(Action action)
+        {
+            try
+            {
+                action();
+                _error.Text = "";
+                return true;
             }
             catch (JsonReaderException exception)
             {
@@ -189,6 +509,38 @@ namespace DocSets
             {
                 _error.Text = exception.Message;
             }
+            return false;
+        }
+
+        private static void ValidateFields(JObject data, bool saving)
+        {
+            if (data["kind"]?.Type != JTokenType.String || !Array.Exists(_kinds, k => k == (string)data["kind"]))
+                throw new FormatException("Выберите допустимый тип в поле kind.");
+            ValidateStrings(data, "caption", "target", "sourceId", "project", "symbol", "path", "type");
+            if ((string)data["kind"] != "code")
+            {
+                if (saving && string.IsNullOrWhiteSpace((string)data["target"]))
+                    throw new FormatException("Укажите цель ссылки в поле target.");
+                return;
+            }
+
+            if (data["type"] != null && !Array.Exists(_bookmarkTypes, t => t == (string)data["type"]))
+                throw new FormatException("Укажите Symbol, File или Pin в поле type.");
+            ValidateIntegers(data, 1, saving, "line", "column");
+            if (data["editorState"] == null && !saving) return;
+            if (!(data["editorState"] is JObject state))
+                throw new FormatException("Поле editorState должно содержать объект.");
+            ValidateStrings(state, "selectedText");
+            ValidateIntegers(state, 1, saving, "caretColumn", "selectionStartColumn", "selectionEndColumn");
+            ValidateIntegers(state, int.MinValue, saving, "caretLineOffset", "selectionStartLineOffset",
+                "selectionEndLineOffset", "firstVisibleLineOffset");
+        }
+
+        private static void ValidateStrings(JObject data, params string[] names)
+        {
+            foreach (var name in names)
+                if (data[name] != null && data[name].Type != JTokenType.String && data[name].Type != JTokenType.Null)
+                    throw new FormatException($"Поле {name} должно содержать строку.");
         }
 
         private static void ValidateBookmark(JObject data)
@@ -199,23 +551,17 @@ namespace DocSets
                 throw new FormatException("Поле type должно содержать тип закладки (Symbol, File или Pin).");
             if (data["path"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)data["path"]))
                 throw new FormatException("Укажите путь в поле path.");
-            ValidateIntegers(data, 1, "line", "column");
             if (!(data["editorState"] is JObject state) || state["selectedText"]?.Type != JTokenType.String)
                 throw new FormatException("Укажите текст выделения в поле editorState.selectedText.");
-            ValidateIntegers(state, 1, "caretColumn", "selectionStartColumn", "selectionEndColumn");
-            ValidateIntegers(state, int.MinValue, "caretLineOffset", "selectionStartLineOffset",
-                "selectionEndLineOffset", "firstVisibleLineOffset");
-            foreach (var name in new[] { "project", "sourceId", "symbol" })
-                if (data[name] != null && data[name].Type != JTokenType.String && data[name].Type != JTokenType.Null)
-                    throw new FormatException($"Поле {name} должно содержать строку.");
             data["type"] = (int)type;
         }
 
-        private static void ValidateIntegers(JObject data, int minimum, params string[] names)
+        private static void ValidateIntegers(JObject data, int minimum, bool required, params string[] names)
         {
             foreach (var name in names)
-                if (data[name]?.Type != JTokenType.Integer ||
-                    !int.TryParse(data[name].ToString(), out var number) || number < minimum)
+                if ((required || data[name] != null) &&
+                    (data[name]?.Type != JTokenType.Integer ||
+                    !int.TryParse(data[name].ToString(), out var number) || number < minimum))
                     throw new FormatException($"Проверьте целое число в поле {name}.");
         }
 

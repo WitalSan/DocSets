@@ -9,7 +9,7 @@ namespace DocSets
     /// <summary>
     /// Переход к файлам и символам средствами Visual Studio и Roslyn.
     /// </summary>
-    internal sealed class VisualStudioNavigationService : INavigationService
+    internal sealed class VisualStudioNavigationService : INavigationService, ISymbolFileResolver
     {
         private readonly AsyncPackage _package;
         private readonly RoslynBookmarkResolver _roslyn;
@@ -59,6 +59,12 @@ namespace DocSets
         public Task<bool> OpenSymbolAsync(string symbol, string project)
         {
             return _roslyn.TryOpenSymbolAsync(symbol, project);
+        }
+
+        public async Task<string> FindSymbolFileAsync(string symbol, string project)
+        {
+            var location = await _roslyn.FindStoredSymbolLocationAsync(symbol, project);
+            return location?.SourceTree?.FilePath;
         }
 
         public Task OpenUrlAsync(string url)

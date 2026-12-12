@@ -122,6 +122,8 @@ namespace DocSets
                 viewModel.SaveSolutionState();
             };
             editor.LinkActivated += target => _ = ActivateLinkAsync(target);
+            editor.ResolveLinkTargetAsync = (kind, link) => viewModel?.ResolveLinkTargetAsync(kind, link)
+                ?? Task.FromResult<DocumentLink>(null);
             editor.ImageInsertionRequested += async (data, mime, name, requestId) =>
             {
                 if (viewModel == null) return;

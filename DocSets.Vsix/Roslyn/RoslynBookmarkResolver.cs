@@ -418,9 +418,28 @@ namespace DocSets
             string projectName,
             EditorState state)
         {
-            if (string.IsNullOrWhiteSpace(storedSymbol))
+            try
+            {
+                var location = await FindStoredSymbolLocationAsync(storedSymbol, projectName);
+                if (location == null) return false;
+                var lineSpan = location.GetLineSpan();
+                var anchorLine = lineSpan.StartLinePosition.Line + 1;
+                await OpenFileAtAsync(location.SourceTree.FilePath, anchorLine,
+                    lineSpan.StartLinePosition.Character + 1);
+                if (state != null) await editorState.RestoreAsync(state, anchorLine);
+                return true;
+            }
+            catch
             {
                 return false;
+            }
+        }
+
+        internal async Task<Location> FindStoredSymbolLocationAsync(string storedSymbol, string projectName)
+        {
+            if (string.IsNullOrWhiteSpace(storedSymbol))
+            {
+                return null;
             }
 
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -430,7 +449,7 @@ namespace DocSets
                 var workspace = await GetWorkspaceAsync();
                 if (workspace == null)
                 {
-                    return false;
+                    return null;
                 }
 
                 var projects = workspace.CurrentSolution.Projects;
@@ -466,14 +485,7 @@ namespace DocSets
                             continue;
                         }
 
-                        var lineSpan = location.GetLineSpan();
-                        var anchorLine = lineSpan.StartLinePosition.Line + 1;
-                        await OpenFileAtAsync(sourcePath, anchorLine, lineSpan.StartLinePosition.Character + 1);
-                        if (state != null)
-                        {
-                            await editorState.RestoreAsync(state, anchorLine);
-                        }
-                        return true;
+                        return location;
                     }
                 }
             }
@@ -481,7 +493,7 @@ namespace DocSets
             {
             }
 
-            return false;
+            return null;
         }
 
         public async Task OpenFileAtAsync(string fullPath, int line, int column)

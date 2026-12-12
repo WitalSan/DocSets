@@ -2274,6 +2274,26 @@ namespace DocSets
             return _navigation.OpenSymbolAsync(symbol, string.IsNullOrWhiteSpace(project) ? item?.Project : project);
         }
 
+        public async Task<DocumentLink> ResolveLinkTargetAsync(string kind, DocumentLink source)
+        {
+            if (source == null || string.IsNullOrWhiteSpace(source.Target)) return null;
+            if (source.Kind == DocumentLinkKind.Bookmark)
+            {
+                var id = source.Target.Split(new[] { '#' }, 2)[0];
+                var item = FindNodeById(_state.Sets, id);
+                if (item == null) return null;
+                var target = kind == "file" ? item.Path : kind == "symbol" ? item.Symbol : null;
+                if (string.IsNullOrWhiteSpace(target)) return null;
+                return new DocumentLink { Target = target, SourceId = item.SourceId, Project = item.Project };
+            }
+            if (kind != "file" || source.Kind != DocumentLinkKind.Symbol ||
+                !(_navigation is ISymbolFileResolver resolver)) return null;
+            var path = await resolver.FindSymbolFileAsync(source.Target, source.Project);
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            var relativePath = _workspace.MakeSourceRelativePath(path, out var sourceId);
+            return new DocumentLink { Target = relativePath, SourceId = sourceId };
+        }
+
         public async Task<bool> OpenBookmarkByIdAsync(string id)
         {
             if (string.IsNullOrWhiteSpace(id)) return false;

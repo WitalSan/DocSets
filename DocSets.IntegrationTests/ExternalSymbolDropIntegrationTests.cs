@@ -1,5 +1,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,11 +43,84 @@ namespace DocSets.Tests
             Directory.CreateDirectory(root);
             try
             {
+                TestLinkDialog();
                 await TestJoditAsync(root);
             }
             finally
             {
                 try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        private static void TestLinkDialog()
+        {
+            using (var dialog = new NoteLinkDialog("https://example.test/", "Пример", null, "https://example.test/",
+                (kind, source) =>
+                {
+                    Assert.Equal("file", kind);
+                    Assert.Equal("Sample.Worker.Stop", source.Target);
+                    Assert.Equal("Sample", source.Project);
+                    return Task.FromResult(new DocumentLink { Target = "src/Worker.cs", SourceId = "shared" });
+                }))
+            {
+                dialog.Show();
+                var tabs = (TabControl)dialog.Controls.Find("LinkTabs", true)[0];
+                var json = dialog.Controls.Find("LinkJson", true)[0];
+                Assert.Equal("Text", tabs.SelectedTab.Text);
+                tabs.SelectedIndex = 1;
+                var kind = (ComboBox)dialog.Controls.Find("kind", true)[0];
+                kind.SelectedIndex = 1;
+                var properties = (PropertyGrid)dialog.Controls.Find("LinkProperties", true)[0];
+                var model = properties.SelectedObject;
+                TypeDescriptor.GetProperties(model)["target"].SetValue(model, "Sample.Worker.Run");
+                TypeDescriptor.GetProperties(model)["project"].SetValue(model, "Sample");
+                Assert.True(json.Text.Contains("\"kind\": \"symbol\"") && json.Text.Contains("Sample.Worker.Run"));
+
+                tabs.SelectedIndex = 0;
+                json.Text = json.Text.Replace("Sample.Worker.Run", "Sample.Worker.Stop");
+                tabs.SelectedIndex = 1;
+                model = ((PropertyGrid)dialog.Controls.Find("LinkProperties", true)[0]).SelectedObject;
+                Assert.Equal("Sample.Worker.Stop", (string)TypeDescriptor.GetProperties(model)["target"].GetValue(model));
+                ((ComboBox)dialog.Controls.Find("kind", true)[0]).SelectedIndex = 2;
+                Assert.True(json.Text.Contains("src/Worker.cs") && json.Text.Contains("shared"));
+                model = ((PropertyGrid)dialog.Controls.Find("LinkProperties", true)[0]).SelectedObject;
+                TypeDescriptor.GetProperties(model)["target"].SetValue(model, "src/Other.cs");
+                ((ComboBox)dialog.Controls.Find("kind", true)[0]).SelectedIndex = 1;
+                Assert.True(json.Text.Contains("Sample.Worker.Stop") && !json.Text.Contains("Other.cs"));
+                ((ComboBox)dialog.Controls.Find("kind", true)[0]).SelectedIndex = 2;
+                Assert.True(json.Text.Contains("src/Other.cs"));
+                ((ComboBox)dialog.Controls.Find("kind", true)[0]).SelectedIndex = 1;
+                tabs.SelectedIndex = 0;
+                var validJson = json.Text;
+                json.Text = "{";
+                tabs.SelectedIndex = 1;
+                Assert.Equal("Text", tabs.SelectedTab.Text);
+                json.Text = validJson;
+                dialog.AcceptButton.PerformClick();
+                Assert.Equal("https://docsets.local/symbol/Sample%7CSample.Worker.Stop", dialog.Href);
+            }
+
+            var link = DocumentLinkService.CreateEmbeddedBookmarkLink(CreateCodeBookmark("Run();"));
+            using (var dialog = new NoteLinkDialog(HtmlWebEditorCommentControl.GetEditorLinkHref(link),
+                "Фрагмент", null, "bookmark:" + link.Target))
+            {
+                dialog.Show();
+                ((TabControl)dialog.Controls.Find("LinkTabs", true)[0]).SelectedIndex = 1;
+                var model = ((PropertyGrid)dialog.Controls.Find("LinkProperties", true)[0]).SelectedObject;
+                TypeDescriptor.GetProperties(model)["line"].SetValue(model, 50);
+                const string selectedText = "Stop();\r\nRun();";
+                var input = (TextBox)dialog.Controls.Find("selectedText", true)[0];
+                Assert.True(input.Multiline);
+                var split = (SplitContainer)dialog.Controls.Find("SelectedTextSplit", true)[0];
+                var initialHeight = input.Height;
+                split.SplitterDistance -= 30;
+                Assert.True(input.Height > initialHeight);
+                input.Text = selectedText;
+                dialog.AcceptButton.PerformClick();
+                Assert.True(DocumentLinkService.TryGetEmbeddedBookmark(
+                    DocumentLink.EmbeddedBookmarkPrefix + dialog.Bookmark, out var updated));
+                Assert.Equal(50, updated.Line);
+                Assert.Equal(selectedText, updated.EditorState.SelectedText);
             }
         }
 

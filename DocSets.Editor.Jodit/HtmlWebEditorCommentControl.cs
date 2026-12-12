@@ -53,6 +53,7 @@ namespace DocSets
         public event EventHandler SaveRequested;
         public event Action<bool> SaveStateChanged;
         public event Action<string> LinkActivated;
+        public Func<string, DocumentLink, Task<DocumentLink>> ResolveLinkTargetAsync { get; set; }
         public event Action<string> ExternalSymbolDropRequested;
         public event Action<string, string, string, string> ImageInsertionRequested;
         public event Action<byte[], string, int, int> MetafileInsertionRequested;
@@ -872,7 +873,7 @@ namespace DocSets
                 var link = JObject.Parse(result);
                 var href = (string)link["href"];
                 using (var dialog = new NoteLinkDialog(href, (string)link["caption"],
-                    (string)link["bookmark"], (string)link["target"]))
+                    (string)link["bookmark"], (string)link["target"], ResolveLinkTargetAsync))
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     var arguments = JsonConvert.SerializeObject(

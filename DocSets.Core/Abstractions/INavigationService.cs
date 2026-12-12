@@ -11,4 +11,9 @@ namespace DocSets
         Task<bool> OpenSymbolAsync(string symbol, string project);
         Task OpenUrlAsync(string url);
     }
+
+    public interface ISymbolFileResolver
+    {
+        Task<string> FindSymbolFileAsync(string symbol, string project);
+    }
 }
