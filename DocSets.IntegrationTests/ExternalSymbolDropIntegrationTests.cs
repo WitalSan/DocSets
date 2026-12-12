@@ -58,6 +58,7 @@ namespace DocSets.Tests
                 form.Controls.Add(editor);
                 form.Show();
                 await WaitUntilAsync(() => editor.IsReady, "Jodit не инициализирован.");
+                await TestLineIndentAsync(editor);
                 await TestEmbeddedCodeBookmarkAsync(editor);
                 editor.LoadComment("<p>BeforeAfter</p>");
                 await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("BeforeAfter"),
@@ -78,6 +79,60 @@ namespace DocSets.Tests
                             html.Contains(" After") && html.Contains("symbol:test|DocSets.DocumentItem.Display"),
                     "Jodit не вставил HTML-ссылку с пробелами. Получено: " + html);
             }
+        }
+
+        private static async Task TestLineIndentAsync(JoditCommentControl editor)
+        {
+            editor.LoadComment("<p><b>One</b><br><a href=\"https://example.test/\">Two</a><br>Three</p>");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("Three"),
+                "Jodit не загрузил строки HTML.");
+            await editor.SetTestSelectionAsync(0, 6);
+            await editor.SimulateIndentKeyAsync(false);
+            var html = await editor.GetCurrentCommentAsync();
+            Assert.Equal(2, html.Split(new[] { "margin-left: 24pt" }, StringSplitOptions.None).Length - 1);
+            Assert.True(html.Contains("<b>One</b>") && html.Contains(">Two</a>") && html.Contains("<p>Three</p>"), html);
+            Assert.Equal("    One\n    Two", await editor.GetTestIndentedSelectionTextAsync());
+            await editor.SimulateIndentKeyAsync(true);
+            Assert.False((await editor.GetCurrentCommentAsync()).Contains("margin-left"));
+            await editor.SimulateIndentKeyAsync(false, undo: true);
+            Assert.Equal(html, await editor.GetCurrentCommentAsync());
+            await editor.SimulateIndentKeyAsync(false, undo: true);
+            Assert.False((await editor.GetCurrentCommentAsync()).Contains("margin-left"));
+
+            editor.LoadComment(html);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("margin-left"),
+                "Jodit не загрузил абзацы с отступом.");
+            await editor.SetTestSelectionAsync(1, 1);
+            Assert.True((await editor.GetTestSelectionClipboardHtmlAsync()).Contains(
+                "<p style=\"margin-left: 24pt;\"><b>n</b></p>"));
+
+            editor.LoadComment("<pre><code>One\nTwo\nThree</code></pre>");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("<pre>"),
+                "Jodit не загрузил блок кода.");
+            await editor.SetTestSelectionAsync(0, 8);
+            await editor.SimulateIndentKeyAsync(false);
+            var codeHtml = await editor.GetCurrentCommentAsync();
+            Assert.True(codeHtml.Contains("    One\n    Two\nThree"), codeHtml);
+            await editor.SimulateIndentKeyAsync(true);
+            Assert.True((await editor.GetCurrentCommentAsync()).Contains("One\nTwo\nThree"));
+
+            editor.LoadComment("<p style=\"margin-left: 48pt;\">First</p><p>Second</p>");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("48pt"),
+                "Jodit не загрузил абзац с двумя уровнями отступа.");
+            await editor.SetTestSelectionAsync(0);
+            await editor.SimulateIndentKeyAsync(false, backspace: true);
+            Assert.True((await editor.GetCurrentCommentAsync()).Contains("margin-left: 24pt;"));
+            await editor.SimulateIndentKeyAsync(false, backspace: true);
+            Assert.True((await editor.GetCurrentCommentAsync()).Contains("<p>First</p><p>Second</p>"));
+
+            editor.LoadComment("<pre><code>        One\nTwo</code></pre>");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("        One"),
+                "Jodit не загрузил код с двумя уровнями отступа.");
+            await editor.SetTestSelectionAsync(8);
+            await editor.SimulateIndentKeyAsync(false, backspace: true);
+            Assert.True((await editor.GetCurrentCommentAsync()).Contains("<code>    One\nTwo</code>"));
+            await editor.SimulateIndentKeyAsync(false, backspace: true);
+            Assert.True((await editor.GetCurrentCommentAsync()).Contains("<code>One\nTwo</code>"));
         }
 
         private static async Task TestEmbeddedCodeBookmarkAsync(JoditCommentControl editor)

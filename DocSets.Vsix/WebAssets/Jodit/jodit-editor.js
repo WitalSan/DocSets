@@ -680,6 +680,242 @@
       '</span>');
   }
 
+  const indentWidth = 4;
+  const paragraphIndent = 24;
+  const pointsPerUnit = { pt: 1, px: 0.75, pc: 12, in: 72, cm: 72 / 2.54, mm: 72 / 25.4 };
+  const lineBlock = /^(ADDRESS|BLOCKQUOTE|DIV|H[1-6]|LI|OL|P|PRE|SECTION|TABLE|TBODY|TD|TH|TR|UL)$/;
+
+  function collectIndentLines(root) {
+    const lines = [];
+    function collect(block) {
+      const code = block.nodeName === 'PRE';
+      if (code && block.childNodes.length === 1 && block.firstChild.nodeName === 'CODE')
+        block = block.firstChild;
+      let start = [block, 0];
+      let hasContent = false;
+      let afterBreak = false;
+      let previousBreak = null;
+      function emit(end, nextBreak = null) {
+        const range = document.createRange();
+        range.setStart(...start);
+        range.setEnd(...end);
+        lines.push({ range, code, block, previousBreak, nextBreak });
+        hasContent = false;
+      }
+      function visit(parent) {
+        Array.from(parent.childNodes).forEach((node, index) => {
+          if (!code && node.nodeType === Node.ELEMENT_NODE && lineBlock.test(node.nodeName)) {
+            if (hasContent || afterBreak) emit([parent, index]);
+            collect(node);
+            start = [parent, index + 1];
+            afterBreak = false;
+            previousBreak = null;
+          } else if (node.nodeName === 'BR') {
+            emit([parent, index], node);
+            start = [parent, index + 1];
+            afterBreak = true;
+            previousBreak = node;
+          } else if (node.nodeType === Node.TEXT_NODE) {
+            if (code) {
+              const breaks = /\r\n|\r|\n/g;
+              let match;
+              while ((match = breaks.exec(node.data))) {
+                emit([node, match.index]);
+                start = [node, breaks.lastIndex];
+                afterBreak = true;
+              }
+            }
+            hasContent = hasContent || node.length > 0;
+          } else if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.firstChild) visit(node);
+            else hasContent = true;
+          }
+        });
+      }
+      visit(block);
+      if (hasContent || afterBreak || !block.firstChild) emit([block, block.childNodes.length]);
+    }
+    collect(root);
+    return lines;
+  }
+
+  function hasLineContent(range) {
+    if (range.toString().length) return true;
+    return !!range.cloneContents().querySelector('img, br, input, video, audio, hr');
+  }
+
+  function sameLineStart(line, node, offset, allowIndent = false) {
+    if (line.comparePoint(node, offset) !== 0) return false;
+    const prefix = line.cloneRange();
+    prefix.setEnd(node, offset);
+    return allowIndent ? /^[ \t]*$/.test(prefix.toString()) : !hasLineContent(prefix);
+  }
+
+  function indentSpan(line) {
+    const node = line.startContainer.childNodes[line.startOffset];
+    return node && node.nodeType === Node.ELEMENT_NODE && node.matches('span[data-docsets-indent]')
+      ? node : null;
+  }
+
+  function paragraphIndentPoints(block) {
+    const match = /^(\d*\.?\d+)(pt|px|pc|in|cm|mm)$/.exec(block.style.marginLeft);
+    return match ? Number(match[1]) * pointsPerUnit[match[2]] : 0;
+  }
+
+  function htmlIndentPoints(block, span) {
+    const legacy = span ? Number(span.dataset.docsetsIndent) : 0;
+    return paragraphIndentPoints(block) + (Number.isSafeInteger(legacy) && legacy > 0
+      ? legacy * paragraphIndent : 0);
+  }
+
+  function indentedSelectionText(selected, root) {
+    if (selected.collapsed || !root.querySelector('[style*="margin" i], [data-docsets-indent]'))
+      return null;
+    let hasIndent = false;
+    const text = [];
+    for (const { range, code, block } of collectIndentLines(root)) {
+      const start = range.comparePoint(selected.startContainer, selected.startOffset);
+      const end = range.comparePoint(selected.endContainer, selected.endOffset);
+      if (start > 0 || end < 0) continue;
+
+      const line = range.cloneRange();
+      if (start === 0) line.setStart(selected.startContainer, selected.startOffset);
+      if (end === 0) line.setEnd(selected.endContainer, selected.endOffset);
+      const points = code ? 0 : htmlIndentPoints(block, indentSpan(range));
+      const includesStart = start < 0 ||
+        sameLineStart(range, selected.startContainer, selected.startOffset);
+      const endsAtStart = end === 0 &&
+        sameLineStart(range, selected.endContainer, selected.endOffset);
+      const spaces = includesStart && !endsAtStart
+        ? Math.min(4000, Math.round(points * indentWidth / paragraphIndent)) : 0;
+      if (spaces) hasIndent = true;
+      text.push(' '.repeat(spaces) + line.toString());
+    }
+    return hasIndent ? text.join('\n') : null;
+  }
+
+  function selectionClipboardHtml(range) {
+    const container = document.createElement('div');
+    const common = range.commonAncestorContainer;
+    const element = common.nodeType === Node.ELEMENT_NODE ? common : common.parentElement;
+    const paragraph = element.closest('p');
+    let fragment = range.cloneContents();
+    if (paragraph && paragraphIndentPoints(paragraph)) {
+      for (let node = element; node && paragraph.contains(node); node = node.parentElement) {
+        const wrapper = node.cloneNode(false);
+        wrapper.removeAttribute('id');
+        wrapper.appendChild(fragment);
+        fragment = wrapper;
+      }
+    }
+    container.appendChild(fragment);
+    return container.innerHTML;
+  }
+
+  function splitParagraph(paragraph, separator) {
+    const tail = document.createRange();
+    tail.setStartAfter(separator);
+    tail.setEnd(paragraph, paragraph.childNodes.length);
+    const following = paragraph.cloneNode(false);
+    following.removeAttribute('id');
+    following.appendChild(tail.extractContents());
+    separator.remove();
+    if (!paragraph.firstChild) paragraph.appendChild(document.createElement('br'));
+    if (!following.firstChild) following.appendChild(document.createElement('br'));
+    paragraph.after(following);
+    return following;
+  }
+
+  function changeHtmlIndent(edit, reverse) {
+    const { range, block, span, previousBreak, nextBreak, points } = edit;
+    let paragraph = block;
+    if (block.nodeName === 'P') {
+      if (nextBreak && block.contains(nextBreak)) {
+        const tail = document.createRange();
+        tail.setStartAfter(nextBreak);
+        tail.setEnd(block, block.childNodes.length);
+        if (hasLineContent(tail)) splitParagraph(block, nextBreak);
+      }
+      if (previousBreak && block.contains(previousBreak))
+        paragraph = splitParagraph(block, previousBreak);
+    } else {
+      paragraph = document.createElement('p');
+      paragraph.appendChild(range.extractContents());
+      range.insertNode(paragraph);
+      if (nextBreak && nextBreak.isConnected) nextBreak.remove();
+      if (previousBreak && previousBreak.isConnected) previousBreak.remove();
+    }
+
+    if (span && span.isConnected) span.replaceWith(...span.childNodes);
+    const next = Math.max(0, points + (reverse ? -paragraphIndent : paragraphIndent));
+    paragraph.style.marginLeft = next ? Number(next.toFixed(3)) + 'pt' : '';
+    if (!paragraph.getAttribute('style')) paragraph.removeAttribute('style');
+  }
+
+  function codeIndentLength(line) {
+    const leading = /^( {1,4}|\t)/.exec(line.toString());
+    return leading ? leading[0].length : 0;
+  }
+
+  function removeCodeIndent(line, count) {
+    const root = line.commonAncestorContainer;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const pieces = [];
+    for (let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
+         node && count > 0; node = walker.nextNode()) {
+      if (!line.intersectsNode(node)) continue;
+      const offset = node === line.startContainer ? line.startOffset : 0;
+      const length = Math.min(count, node.length - offset);
+      if (length > 0) pieces.push({ node, offset, length });
+      count -= length;
+    }
+    pieces.forEach(({ node, offset, length }) => node.deleteData(offset, length));
+  }
+
+  function changeLineIndent(selection, reverse, consumeWithoutEdits = true) {
+    if (!selection || selection.rangeCount !== 1) return false;
+    const selected = selection.getRangeAt(0);
+    const root = editor.editor;
+    if (!root.isContentEditable || !root.contains(selected.commonAncestorContainer)) return false;
+    const lines = collectIndentLines(root).filter(({ range, code }) => {
+      if (selected.collapsed)
+        return sameLineStart(range, selected.startContainer, selected.startOffset, code);
+      if (range.comparePoint(selected.startContainer, selected.startOffset) === 1 ||
+          range.comparePoint(selected.endContainer, selected.endOffset) === -1 ||
+          sameLineStart(range, selected.endContainer, selected.endOffset)) return false;
+      if (range.comparePoint(selected.startContainer, selected.startOffset) !== 0) return true;
+      const suffix = range.cloneRange();
+      suffix.setStart(selected.startContainer, selected.startOffset);
+      return range.collapsed || hasLineContent(suffix);
+    });
+    if (!lines.length) return false;
+    const edits = lines.map(({ range, code, block, previousBreak, nextBreak }) => ({
+      range, code, block, previousBreak, nextBreak, span: code ? null : indentSpan(range),
+      points: code ? 0 : htmlIndentPoints(block, indentSpan(range)),
+      count: code && reverse ? codeIndentLength(range) : 0
+    })).filter(edit => !reverse || edit.points || edit.count);
+    if (!edits.length) return consumeWithoutEdits;
+
+    editor.history.updateStack();
+    editor.s.save();
+    try {
+      edits.reverse().forEach(edit => {
+        const { range, code, count } = edit;
+        if (!code) changeHtmlIndent(edit, reverse);
+        else if (reverse) removeCodeIndent(range, count);
+        else {
+          range.collapse(true);
+          range.insertNode(document.createTextNode(' '.repeat(indentWidth)));
+        }
+      });
+    } finally {
+      editor.s.restore();
+    }
+    editor.synchronizeValues();
+    editor.history.updateStack();
+    return true;
+  }
+
   const escapeHtml = value => String(value || '').replace(/[&<>"']/g, character =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 
@@ -1020,7 +1256,20 @@
 
     editable.addEventListener('keydown', event => {
       const selection = window.getSelection();
+      if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+          changeLineIndent(selection, event.shiftKey)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       const range = selection && selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+      if (event.key === 'Backspace' && range?.collapsed && !event.ctrlKey &&
+          !event.metaKey && !event.altKey && !event.shiftKey &&
+          changeLineIndent(selection, true, false)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (event.key === 'Backspace' && removeNoteTagAtCaret(range)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -1092,11 +1341,13 @@
         });
         return;
       }
-      const container = document.createElement('div');
-      container.appendChild(range.cloneContents());
-      if (!container.querySelector('img')) return;
+      const text = indentedSelectionText(range, editable);
+      const html = selectionClipboardHtml(range);
+      if (text === null && !/<img\b/i.test(html) &&
+          !/margin-left\s*:/i.test(html)) return;
       event.preventDefault();
-      send({ type: 'copyContent', html: container.innerHTML, text: selection.toString() });
+      event.stopImmediatePropagation();
+      send({ type: 'copyContent', html, text: text ?? selection.toString() });
     }, true);
     document.addEventListener('click', event => {
       if (pasteOptions && !pasteOptions.contains(event.target)) closePasteOptions();
@@ -1639,6 +1890,25 @@
     return insertImageFiles([
       new File([bytes], name || 'test.png', { type: mime || 'image/png' })
     ]);
+  };
+
+  window.docsetsTestIndentedSelectionText = () => {
+    const selection = window.getSelection();
+    return selection && selection.rangeCount
+      ? indentedSelectionText(selection.getRangeAt(0), editor.editor) : null;
+  };
+
+  window.docsetsTestSelectionClipboardHtml = () => {
+    const selection = window.getSelection();
+    return selection && selection.rangeCount ? selectionClipboardHtml(selection.getRangeAt(0)) : null;
+  };
+
+  window.docsetsTestIndentKey = (reverse, undo, backspace) => {
+    if (!editor) return false;
+    return !editor.editor.dispatchEvent(new KeyboardEvent('keydown', {
+      bubbles: true, cancelable: true, key: undo ? 'z' : backspace ? 'Backspace' : 'Tab',
+      ctrlKey: !!undo, shiftKey: !!reverse
+    }));
   };
 
   window.docsetsTestLinkPaste = (html, text) => {

@@ -112,6 +112,23 @@ namespace DocSets
                 JsonConvert.SerializeObject(mime ?? "image/png") + "," +
                 JsonConvert.SerializeObject(name ?? "test.png") + ")");
 
+        internal async Task<string> GetTestIndentedSelectionTextAsync()
+        {
+            var result = await webView.ExecuteScriptAsync("window.docsetsTestIndentedSelectionText()");
+            return JsonConvert.DeserializeObject<string>(result);
+        }
+
+        internal async Task<string> GetTestSelectionClipboardHtmlAsync()
+        {
+            var result = await webView.ExecuteScriptAsync("window.docsetsTestSelectionClipboardHtml()");
+            return JsonConvert.DeserializeObject<string>(result);
+        }
+
+        internal Task SimulateIndentKeyAsync(bool reverse, bool undo = false, bool backspace = false)
+            => webView.ExecuteScriptAsync("window.docsetsTestIndentKey(" +
+                JsonConvert.SerializeObject(reverse) + "," + JsonConvert.SerializeObject(undo) + "," +
+                JsonConvert.SerializeObject(backspace) + ")");
+
         internal Task SimulateLinkPasteAsync(string html, string text)
             => webView.ExecuteScriptAsync("window.docsetsTestLinkPaste(" +
                 JsonConvert.SerializeObject(html) + "," + JsonConvert.SerializeObject(text) + ")");
