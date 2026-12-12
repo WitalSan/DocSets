@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\DocSets.Serialization\DocSets.Serialization.csproj" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Scintilla5.NET" Version="7.1.1" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />

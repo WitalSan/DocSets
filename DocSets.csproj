@@ -135,6 +135,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.0.32112.339" ExcludeAssets="runtime" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Scintilla5.NET" Version="7.1.1" GeneratePathProperty="true" ExcludeAssets="build" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="4.11.0" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="4.11.0" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.12.2069" />
@@ -145,6 +146,11 @@
     </VSCTCompile>
     <Content Include="Resources\DocSetsToolWindowCommand.png" />
     <Content Include="$(VsIdeDir)PrivateAssemblies\WebView2Loader.dll" Link="WebView2Loader.dll">
+      <IncludeInVSIX>true</IncludeInVSIX>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(PkgScintilla5_NET)\runtimes\**\*.dll" Condition="'$(PkgScintilla5_NET)' != ''">
+      <Link>runtimes\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <IncludeInVSIX>true</IncludeInVSIX>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

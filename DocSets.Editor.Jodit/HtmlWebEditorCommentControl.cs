@@ -817,11 +817,46 @@ namespace DocSets
 
         private void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs e)
         {
+            if (e.ContextMenuTarget.HasLinkUri)
+            {
+                var edit = webView.CoreWebView2.Environment.CreateContextMenuItem(
+                    "Редактировать ссылку…", null, CoreWebView2ContextMenuItemKind.Command);
+                edit.CustomItemSelected += async (_, __) => await EditContextLinkAsync();
+                e.MenuItems.Insert(0, edit);
+            }
+
             if (string.IsNullOrWhiteSpace(linkNodeId)) return;
             var item = webView.CoreWebView2.Environment.CreateContextMenuItem(
                 "Copy Link", null, CoreWebView2ContextMenuItemKind.Command);
             item.CustomItemSelected += async (_, __) => await CreateAnchorAndCopyLinkAsync();
             e.MenuItems.Insert(0, item);
+        }
+
+        private async Task EditContextLinkAsync()
+        {
+            try
+            {
+                var result = await webView.ExecuteScriptAsync("window.docsetsReadContextLink()");
+                if (result == "null") return;
+                var link = JObject.Parse(result);
+                var href = (string)link["href"];
+                using (var dialog = new NoteLinkDialog(href, (string)link["caption"],
+                    (string)link["bookmark"], (string)link["target"]))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    var arguments = JsonConvert.SerializeObject(
+                        new[] { href, dialog.Href, dialog.Caption, dialog.Bookmark });
+                    var updated = await webView.ExecuteScriptAsync(
+                        "window.docsetsUpdateContextLink(..." + arguments + ")");
+                    if (updated != "true")
+                        MessageBox.Show(this, "Ссылка изменилась или заметка закрылась.", "Редактирование ссылки");
+                }
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Links", "Не удалось отредактировать ссылку.", exception);
+                MessageBox.Show(this, exception.Message, "Редактирование ссылки");
+            }
         }
 
         private async Task CreateAnchorAndCopyLinkAsync()

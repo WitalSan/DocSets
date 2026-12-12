@@ -1096,7 +1096,10 @@
       send({ type: 'attachment', action: 'open',
         target: attachment.getAttribute('data-docsets-attachment') || '' });
     }, true);
+    let contextLink = null;
+    let editingLink = null;
     editable.addEventListener('contextmenu', event => {
+      contextLink = event.target.closest('a[href]');
       const attachment = event.target && event.target.closest
         ? event.target.closest('[data-docsets-attachment]') : null;
       if (!attachment) return;
@@ -1124,6 +1127,30 @@
         window.innerHeight - menu.offsetHeight - 4)) + 'px';
       button.focus();
     }, true);
+
+    window.docsetsReadContextLink = () => {
+      if (!editable.isContentEditable || !editable.contains(contextLink)) return null;
+      editingLink = contextLink;
+      return {
+        href: editingLink.getAttribute('href'),
+        target: fromEditorLink(editingLink.getAttribute('href')),
+        caption: editingLink.textContent,
+        bookmark: editingLink.getAttribute('data-docsets-code-bookmark')
+      };
+    };
+
+    window.docsetsUpdateContextLink = (originalHref, href, caption, bookmark) => {
+      const anchor = editingLink;
+      editingLink = null;
+      if (!editable.isContentEditable || !editable.contains(anchor) ||
+          anchor.getAttribute('href') !== originalHref) return false;
+      if (anchor.textContent !== caption) anchor.textContent = caption;
+      anchor.setAttribute('href', href);
+      if (bookmark) anchor.setAttribute('data-docsets-code-bookmark', bookmark);
+      editor.synchronizeValues();
+      editor.events.fire('change', editor.value);
+      return true;
+    };
 
     send({
       type: 'ready',
