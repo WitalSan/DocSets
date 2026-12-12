@@ -263,6 +263,12 @@ namespace DocSets
 
         public Task CommitPendingEditAsync() => SaveAsync(forceRead: true);
 
+        internal bool FollowSelection
+        {
+            get => followSelection.Checked;
+            set => followSelection.Checked = value;
+        }
+
         public void SetAssetDirectory(string value) => editor.SetAssetDirectory(value);
 
         public Task CommitPendingEditBeforeCloseAsync()

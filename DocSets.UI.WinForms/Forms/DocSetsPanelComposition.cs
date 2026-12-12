@@ -14,6 +14,7 @@ namespace DocSets
         public const string Note = "note";
         public const string Search = "search";
         public const string Log = "log";
+        public const string Pin = "pin";
     }
 
     public abstract class DocSetsPanelControl : UserControl
@@ -127,7 +128,8 @@ namespace DocSets
                 new DocSetsPreviewControl(content[DocSetsPanelIds.Preview]),
                 new DocSetsJoditControl(content[DocSetsPanelIds.Note]),
                 new DocSetsSearchControl(content[DocSetsPanelIds.Search]),
-                new DocSetsLogPanelControl(content[DocSetsPanelIds.Log])
+                new DocSetsLogPanelControl(content[DocSetsPanelIds.Log]),
+                new DocSetsPinControl(content[DocSetsPanelIds.Pin])
             };
             return new DocSetsPanelComposition(owner, panels);
         }
@@ -136,6 +138,14 @@ namespace DocSets
         {
             foreach (var panel in _panels)
                 panel.Dispose();
+        }
+    }
+
+    public sealed class DocSetsPinControl : DocSetsPanelControl
+    {
+        internal DocSetsPinControl(Control content)
+            : base(DocSetsPanelIds.Pin, "Pin", content)
+        {
         }
     }
 }

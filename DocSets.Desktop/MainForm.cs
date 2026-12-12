@@ -794,6 +794,8 @@ internal sealed class MainForm : Form
             {
                 _dockPanel.LoadFromXml(_settingsStore.LayoutPath,
                     _dockManager.Deserialize);
+                if (_dockManager.Panels[DocSetsPanelIds.Pin].DockPanel == null)
+                    _dockManager.Show(DocSetsPanelIds.Pin);
                 return;
             }
             catch (Exception exception)

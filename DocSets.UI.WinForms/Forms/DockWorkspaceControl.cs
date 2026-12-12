@@ -178,6 +178,14 @@ namespace DocSets
             catch (JsonException) { ResetLayout(); }
         }
 
+        public void ShowNewPanel(string id)
+        {
+            if (!registrations.ContainsKey(id) || FindPanelGroup(id) != null ||
+                lastGroupByPanel.ContainsKey(id)) return;
+            EnsureDefaultGroup().PanelIds.Add(id);
+            Rebuild();
+        }
+
         private DockLayoutNode EnsureDefaultGroup()
         {
             var group = EnumerateGroups(root).FirstOrDefault();

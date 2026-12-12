@@ -45,6 +45,8 @@ namespace DocSets
         private readonly ToolStripLabel _findCounterLabel = new ToolStripLabel("0:0");
         private readonly ToolStripButton _findNextButton = new ToolStripButton(">");
         private readonly TreeViewAdv _tree = new TreeViewAdv();
+        private TreeViewAdv _pinTree;
+        private TreeViewAdv _selectionTree;
         private readonly TreeModel _treeModel = new TreeModel();
         private OverflowNodeTextBox _nameNode;
         private readonly SplitContainer _contentSplit = new SplitContainer();
@@ -120,11 +122,11 @@ namespace DocSets
             BookmarkTreeNode.IconSizeResolver = () => DpiIconSize;
             Dock = DockStyle.Fill;
             BuildLayout();
+            BuildTree(_tree, _treeModel, _columnsByKey);
             _experimentalPropertiesPanel.AttachSearchTab(_searchPanel);
             _ = _experimentalPropertiesPanel.AttachJoditAsync(_viewModel, this);
             _experimentalPropertiesPanel.ExternalPanelActivationRequested += id =>
                 ExternalPanelActivationRequested?.Invoke(id);
-            BuildTree();
             BuildMenus();
             _viewModel.TreeChanged += ViewModel_TreeChanged;
             _viewModel.UndoRedoStateRestored += ViewModel_UndoRedoStateRestored;
@@ -755,11 +757,11 @@ namespace DocSets
             yield return new ColumnSpec("created", "Создано", 145, false);
         }
 
-        private void BuildColumns()
+        private void BuildColumns(TreeViewAdv tree, Dictionary<string, TreeColumn> columns)
         {
-            _columnsByKey.Clear();
-            _columnKeys.Clear();
-            _tree.Columns.Clear();
+            foreach (TreeColumn column in tree.Columns) _columnKeys.Remove(column);
+            columns.Clear();
+            tree.Columns.Clear();
 
             var specs = GetDefaultColumnSpecs().ToList();
             var layout = _viewModel.Ui?.Columns ?? new List<ColumnLayout>();
@@ -787,8 +789,8 @@ namespace DocSets
                         IsVisible = saved?.IsVisible ?? spec.DefaultVisible
                     };
 
-                    _tree.Columns.Add(column);
-                    _columnsByKey[spec.Key] = column;
+                    tree.Columns.Add(column);
+                    columns[spec.Key] = column;
                     _columnKeys[column] = spec.Key;
                 }
             }
@@ -797,7 +799,7 @@ namespace DocSets
                 _suppressColumnSave = false;
             }
 
-            SaveColumnLayout();
+            if (ReferenceEquals(tree, _tree)) SaveColumnLayout();
         }
 
         private void SaveColumnLayout()
@@ -885,14 +887,16 @@ namespace DocSets
             }
         }
 
-        private void ShowHeaderMenu(Point location)
+        private void ShowHeaderMenu(TreeViewAdv tree, Point location)
         {
             _headerMenu.Items.Clear();
-            var clickedColumn = GetColumnAt(location);
+            var clickedColumn = GetColumnAt(tree, location);
 
             foreach (var spec in GetDefaultColumnSpecs())
             {
-                if (!_columnsByKey.TryGetValue(spec.Key, out var column))
+                var column = tree.Columns.Cast<TreeColumn>().FirstOrDefault(candidate =>
+                    _columnKeys.TryGetValue(candidate, out var key) && key == spec.Key);
+                if (column == null)
                 {
                     continue;
                 }
@@ -908,15 +912,15 @@ namespace DocSets
                 {
                     var menuItem = (ToolStripMenuItem)_;
                     var c = (TreeColumn)menuItem.Tag;
-                    if (!menuItem.Checked && _tree.Columns.Cast<TreeColumn>().Count(x => x.IsVisible) <= 1)
+                    if (!menuItem.Checked && tree.Columns.Cast<TreeColumn>().Count(x => x.IsVisible) <= 1)
                     {
                         menuItem.Checked = true;
                         return;
                     }
 
                     c.IsVisible = menuItem.Checked;
-                    _tree.Update();
-                    SaveColumnLayout();
+                    tree.Update();
+                    if (ReferenceEquals(tree, _tree)) SaveColumnLayout();
                 };
 
                 _headerMenu.Items.Add(item);
@@ -927,21 +931,21 @@ namespace DocSets
             var showAll = new ToolStripMenuItem("Показать все колонки");
             showAll.Click += (_, __) =>
             {
-                foreach (TreeColumn column in _tree.Columns)
+                foreach (TreeColumn column in tree.Columns)
                 {
                     column.IsVisible = true;
                 }
 
-                _tree.Update();
-                SaveColumnLayout();
+                tree.Update();
+                if (ReferenceEquals(tree, _tree)) SaveColumnLayout();
             };
             _headerMenu.Items.Add(showAll);
 
             var autoWidth = new ToolStripMenuItem("Автоширина видимых колонок");
             autoWidth.Click += (_, __) =>
             {
-                AutoSizeVisibleColumns();
-                SaveColumnLayout();
+                AutoSizeVisibleColumns(tree);
+                if (ReferenceEquals(tree, _tree)) SaveColumnLayout();
             };
             _headerMenu.Items.Add(autoWidth);
 
@@ -950,36 +954,36 @@ namespace DocSets
                 _headerMenu.Items.Add(new ToolStripSeparator());
 
                 var left = new ToolStripMenuItem("Сдвинуть колонку влево");
-                left.Enabled = _tree.Columns.IndexOf(clickedColumn) > 0;
-                left.Click += (_, __) => MoveColumn(clickedColumn, -1);
+                left.Enabled = tree.Columns.IndexOf(clickedColumn) > 0;
+                left.Click += (_, __) => MoveColumn(tree, clickedColumn, -1);
                 _headerMenu.Items.Add(left);
 
                 var right = new ToolStripMenuItem("Сдвинуть колонку вправо");
-                right.Enabled = _tree.Columns.IndexOf(clickedColumn) >= 0 && _tree.Columns.IndexOf(clickedColumn) < _tree.Columns.Count - 1;
-                right.Click += (_, __) => MoveColumn(clickedColumn, 1);
+                right.Enabled = tree.Columns.IndexOf(clickedColumn) >= 0 && tree.Columns.IndexOf(clickedColumn) < tree.Columns.Count - 1;
+                right.Click += (_, __) => MoveColumn(tree, clickedColumn, 1);
                 _headerMenu.Items.Add(right);
             }
 
-            _headerMenu.Show(_tree, location);
+            _headerMenu.Show(tree, location);
         }
 
 
-        private TreeColumn GetColumnAt(Point location)
+        private TreeColumn GetColumnAt(TreeViewAdv tree, Point location)
         {
-            if (location.Y > _tree.ColumnHeaderHeight)
+            if (location.Y > tree.ColumnHeaderHeight)
             {
                 return null;
             }
 
-            var x = -_tree.OffsetX;
-            foreach (TreeColumn column in _tree.Columns)
+            var x = -tree.OffsetX;
+            foreach (TreeColumn column in tree.Columns)
             {
                 if (!column.IsVisible)
                 {
                     continue;
                 }
 
-                var rect = new Rectangle(x, 0, column.Width, _tree.ColumnHeaderHeight);
+                var rect = new Rectangle(x, 0, column.Width, tree.ColumnHeaderHeight);
                 if (rect.Contains(location))
                 {
                     return column;
@@ -991,11 +995,11 @@ namespace DocSets
             return null;
         }
 
-        private void MoveColumn(TreeColumn column, int delta)
+        private void MoveColumn(TreeViewAdv tree, TreeColumn column, int delta)
         {
-            var index = _tree.Columns.IndexOf(column);
+            var index = tree.Columns.IndexOf(column);
             var newIndex = index + delta;
-            if (index < 0 || newIndex < 0 || newIndex >= _tree.Columns.Count)
+            if (index < 0 || newIndex < 0 || newIndex >= tree.Columns.Count)
             {
                 return;
             }
@@ -1003,39 +1007,41 @@ namespace DocSets
             _suppressColumnSave = true;
             try
             {
-                _tree.Columns.Remove(column);
-                _tree.Columns.Insert(newIndex, column);
+                tree.Columns.Remove(column);
+                tree.Columns.Insert(newIndex, column);
             }
             finally
             {
                 _suppressColumnSave = false;
             }
 
-            _tree.Update();
-            SaveColumnLayout();
+            tree.Update();
+            if (ReferenceEquals(tree, _tree)) SaveColumnLayout();
         }
 
-        private void AutoSizeVisibleColumns()
+        private void AutoSizeVisibleColumns(TreeViewAdv tree = null)
         {
-            foreach (TreeColumn column in _tree.Columns)
+            tree = tree ?? _tree;
+            foreach (TreeColumn column in tree.Columns)
             {
                 if (!column.IsVisible || !_columnKeys.TryGetValue(column, out var key))
                 {
                     continue;
                 }
 
-                var headerWidth = TextRenderer.MeasureText(column.Header, _tree.Font).Width + DpiService.Scale(this, 24);
-                var valueWidth = EnumerateItems(_viewModel.CurrentNodes)
+                var headerWidth = TextRenderer.MeasureText(column.Header, tree.Font).Width + DpiService.Scale(this, 24);
+                var valueWidth = EnumerateItems(ReferenceEquals(tree, _pinTree)
+                        ? _viewModel.PinRoot?.Children : _viewModel.CurrentNodes)
                     .Select(x => GetColumnText(x, key))
                     .Where(x => !string.IsNullOrEmpty(x))
-                    .Select(x => TextRenderer.MeasureText(x, _tree.Font).Width + DpiService.Scale(this, 24))
+                    .Select(x => TextRenderer.MeasureText(x, tree.Font).Width + DpiService.Scale(this, 24))
                     .DefaultIfEmpty(0)
                     .Max();
 
                 column.Width = Math.Min(Math.Max(headerWidth, valueWidth), 700);
             }
 
-            _tree.Update();
+            tree.Update();
         }
 
         private static IEnumerable<DocumentItem> EnumerateItems(IEnumerable<DocumentItem> items)
@@ -1329,47 +1335,108 @@ namespace DocSets
             UpdateFindCounter();
         }
 
-        private void BuildTree()
+        internal TreeViewAdv CreatePinTree(TreeModel model)
         {
-            _tree.Font = new Font("Segoe UI", 10f);
-            _tree.AutoRowHeight = true;
-            //_tree.RowHeight = 22;
-            _tree.AutoHeaderHeight = true;
+            _pinTree = new TreeViewAdv();
+            BuildTree(_pinTree, model, new Dictionary<string, TreeColumn>(StringComparer.OrdinalIgnoreCase));
+            WireBookmarkTreeEvents(_pinTree);
+            return _pinTree;
+        }
 
-            _tree.Dock = DockStyle.Fill;
-            _tree.Model = _treeModel;
-            _tree.UseColumns = true;
-            _tree.FullRowSelect = true;
-            _tree.FullRowSelectActiveColor = SystemColors.Highlight;
-            _tree.FullRowSelectInactiveColor = Color.FromArgb(255, 226, 120);
+        internal void RefreshPinTree(TreeModel model, IEnumerable<DocumentItem> pins)
+        {
+            if (_pinTree == null || _pinTree.IsDisposed) return;
+            var items = pins.ToArray();
+            if (ReferenceEquals(_selectionTree, _pinTree))
+            {
+                var ids = new HashSet<string>(items.Select(pin => pin.Id), StringComparer.OrdinalIgnoreCase);
+                var selected = _viewModel.SelectedNodes.Where(pin => ids.Contains(pin.Id)).ToArray();
+                if (selected.Length != _viewModel.SelectedNodes.Count) _viewModel.SetSelectedNodes(selected);
+            }
+            var wasSelecting = _selectingFromFind;
+            _selectingFromFind = true;
+            _pinTree.BeginUpdate();
+            try
+            {
+                model.Nodes.Clear();
+                foreach (var pin in items)
+                {
+                    var node = BookmarkTreeNode.CreateFiltered(pin, MatchesFilter);
+                    if (node != null) model.Nodes.Add(node);
+                }
+                ApplyPinTreeSelection(CurrentCommentItem);
+            }
+            finally
+            {
+                _pinTree.EndUpdate();
+                _selectingFromFind = wasSelecting;
+            }
+        }
 
-            _tree.GridLineStyle = GridLineStyle.Horizontal;
-            _tree.SelectionMode = TreeSelectionMode.Multi;
-            _tree.HideSelection = false;
-            _tree.AllowDrop = true;
-            _tree.AllowColumnReorder = true;
-            _tree.HighlightDropPosition = true;
-            _tree.ShowNodeToolTips = true;
-            _tree.DefaultToolTipProvider = new BookmarkToolTipProvider();
-            _tree.DragDropMarkColor = Color.DodgerBlue;
-            _tree.DragDropMarkWidth = 2;
-            _tree.TopEdgeSensivity = 0.25f;
-            _tree.BottomEdgeSensivity = 0.25f;
+        internal void MirrorPinTreeSelection(DocumentItem item)
+        {
+            if (_pinTree == null || _pinTree.IsDisposed || ReferenceEquals(_selectionTree, _pinTree)) return;
+            var wasSelecting = _selectingFromFind;
+            _selectingFromFind = true;
+            try { ApplyPinTreeSelection(item); }
+            finally { _selectingFromFind = wasSelecting; }
+        }
 
-            BuildColumns();
+        private void ApplyPinTreeSelection(DocumentItem item)
+        {
+            var selected = new HashSet<DocumentItem>(_viewModel.SelectedNodes);
+            var usePinSelection = ReferenceEquals(_selectionTree, _pinTree);
+            _pinTree.ClearSelection();
+            foreach (var node in _pinTree.Root.Children)
+            {
+                var pin = (node.Tag as BookmarkTreeNode)?.Item;
+                if (pin == null || (usePinSelection ? !selected.Contains(pin) :
+                    !ReferenceEquals(_viewModel.ResolvePin(pin), item))) continue;
+                node.IsSelected = true;
+            }
+        }
 
-            _tree.NodeControls.Add(new NodeStateIcon { LeftMargin = DpiService.Scale(this, 1) });
-            _tree.NodeControls.Add(new ExpandingIcon { LeftMargin = DpiService.Scale(this, 1) });
-            _tree.NodeControls.Add(new NodeIcon
+        private void BuildTree(TreeViewAdv tree, TreeModel model, Dictionary<string, TreeColumn> columns)
+        {
+            tree.Font = new Font("Segoe UI", 10f);
+            tree.AutoRowHeight = true;
+            //tree.RowHeight = 22;
+            tree.AutoHeaderHeight = true;
+
+            tree.Dock = DockStyle.Fill;
+            tree.Model = model;
+            tree.UseColumns = true;
+            tree.FullRowSelect = true;
+            tree.FullRowSelectActiveColor = SystemColors.Highlight;
+            tree.FullRowSelectInactiveColor = Color.FromArgb(255, 226, 120);
+
+            tree.GridLineStyle = GridLineStyle.Horizontal;
+            tree.SelectionMode = TreeSelectionMode.Multi;
+            tree.HideSelection = false;
+            tree.AllowDrop = true;
+            tree.AllowColumnReorder = true;
+            tree.HighlightDropPosition = true;
+            tree.ShowNodeToolTips = true;
+            tree.DefaultToolTipProvider = new BookmarkToolTipProvider();
+            tree.DragDropMarkColor = Color.DodgerBlue;
+            tree.DragDropMarkWidth = 2;
+            tree.TopEdgeSensivity = 0.25f;
+            tree.BottomEdgeSensivity = 0.25f;
+
+            BuildColumns(tree, columns);
+
+            tree.NodeControls.Add(new NodeStateIcon { LeftMargin = DpiService.Scale(this, 1) });
+            tree.NodeControls.Add(new ExpandingIcon { LeftMargin = DpiService.Scale(this, 1) });
+            tree.NodeControls.Add(new NodeIcon
             {
                 DataPropertyName = nameof(BookmarkTreeNode.Image),
-                ParentColumn = _columnsByKey["name"],
+                ParentColumn = columns["name"],
                 LeftMargin = DpiService.Scale(this, 2),
             });
-            _tree.NodeControls.Add(new NodeIcon
+            tree.NodeControls.Add(new NodeIcon
             {
                 DataPropertyName = nameof(BookmarkTreeNode.PinnedImage),
-                ParentColumn = _columnsByKey["name"],
+                ParentColumn = columns["name"],
                 LeftMargin = 2,
                 ScaleMode = ImageScaleMode.Clip
             });
@@ -1377,34 +1444,35 @@ namespace DocSets
             var colorNode = new NodeTextBox
             {
                 DataPropertyName = nameof(BookmarkTreeNode.ColorMarker),
-                ParentColumn = _columnsByKey["name"],
+                ParentColumn = columns["name"],
                 LeftMargin = 3
             };
             colorNode.DrawText += ColorNode_DrawText;
-            _tree.NodeControls.Add(colorNode);
+            tree.NodeControls.Add(colorNode);
 
-            _nameNode = new OverflowNodeTextBox
+            var nameNode = new OverflowNodeTextBox
             {
                 DataPropertyName = nameof(BookmarkTreeNode.Name),
-                ParentColumn = _columnsByKey["name"],
+                ParentColumn = columns["name"],
                 EditEnabled = true,
                 IncrementalSearchEnabled = true,
                 LeftMargin = 3,
                 ColumnTextResolver = GetColumnTextForOverflow
             };
-            _nameNode.DrawText += NameTextBox_DrawText;
-            _nameNode.LabelChanged += NameNode_LabelChanged;
+            nameNode.DrawText += NameTextBox_DrawText;
+            nameNode.LabelChanged += NameNode_LabelChanged;
 
-            _tree.NodeControls.Add(_nameNode);
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.File), ParentColumn = _columnsByKey["file"] });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Line), ParentColumn = _columnsByKey["line"] });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Content), ParentColumn = _columnsByKey["comment"] });
-            _tree.NodeControls.Add(new NodeIcon { DataPropertyName = nameof(BookmarkTreeNode.TagImage), ParentColumn = _columnsByKey["tags"], LeftMargin = DpiService.Scale(this, 4), ScaleMode = ImageScaleMode.Clip });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Project), ParentColumn = _columnsByKey["project"] });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Symbol), ParentColumn = _columnsByKey["symbol"] });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Solution), ParentColumn = _columnsByKey["solution"] });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Modified), ParentColumn = _columnsByKey["modified"] });
-            _tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Created), ParentColumn = _columnsByKey["created"] });
+            tree.NodeControls.Add(nameNode);
+            if (ReferenceEquals(tree, _tree)) _nameNode = nameNode;
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.File), ParentColumn = columns["file"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Line), ParentColumn = columns["line"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Content), ParentColumn = columns["comment"] });
+            tree.NodeControls.Add(new NodeIcon { DataPropertyName = nameof(BookmarkTreeNode.TagImage), ParentColumn = columns["tags"], LeftMargin = DpiService.Scale(this, 4), ScaleMode = ImageScaleMode.Clip });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Project), ParentColumn = columns["project"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Symbol), ParentColumn = columns["symbol"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Solution), ParentColumn = columns["solution"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Modified), ParentColumn = columns["modified"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Created), ParentColumn = columns["created"] });
         }
         private string GetColumnTextForOverflow(TreeColumn column, TreeNodeAdv node)
         {
@@ -1753,6 +1821,7 @@ namespace DocSets
 
             item.Click += async (_, __) =>
             {
+                if (ReferenceEquals(_selectionTree, _pinTree)) return;
                 await _viewModel.CreateFolderFromActiveDocumentAsync(kind, GetCurrentItem());
                 RebuildTree();
                 RefreshStatus();
@@ -1768,6 +1837,7 @@ namespace DocSets
             {
                 return;
             }
+            if (ReferenceEquals(_selectionTree, _pinTree)) return;
 
             _addSolutionFolderMenuItem.Text = "Add Folder <Solution>";
             _addProjectFolderMenuItem.Text = "Add Folder <Project>";
@@ -1775,6 +1845,7 @@ namespace DocSets
             _addClassFolderMenuItem.Text = "Add Folder <Class>";
 
             var context = await _viewModel.GetActiveDocumentContextAsync();
+            if (ReferenceEquals(_selectionTree, _pinTree)) return;
             if (context == null)
             {
                 _addSolutionFolderMenuItem.Enabled = false;
@@ -2075,31 +2146,15 @@ namespace DocSets
                 if (_refreshing) return;
                 var workspace = _workspaceCombo.SelectedItem as WorkspaceInfo;
                 if (workspace == null) return;
+                _selectionTree = _tree;
                 _showSetsOverview = false;
                 ClearFindResults();
                 await _viewModel.SelectWorkspaceAsync(workspace);
                 RefreshAll();
             };
 
-            _tree.SelectionChanged += (_, __) =>
-            {
-                if (_selectingFromFind) return;
-                if (Control.MouseButtons != MouseButtons.None)
-                {
-                    if (!_treeMouseSelectionPending)
-                        _treeSelectionBeforeMouseGesture = _viewModel.SelectedNodes?.Where(x => x != null).ToList() ?? new List<DocumentItem>();
-                    _treeMouseSelectionPending = true;
-                    return;
-                }
-                SyncSelectionFromTree();
-            };
-            _tree.Collapsing += Tree_Collapsing;
+            WireBookmarkTreeEvents(_tree);
             WireTreeActivationBehavior();
-            _tree.ItemDrag += (_, e) => BeginTreeDrag(e.Item as TreeNodeAdv[]);
-            _tree.DragOver += Tree_DragOver;
-            _tree.DragDrop += Tree_DragDrop;
-            _tree.KeyDown += Tree_KeyDown;
-            _tree.MouseUp += Tree_MouseUp;
             _tree.ColumnWidthChanged += (_, __) => SaveColumnLayout();
             _tree.ColumnReordered += (_, __) => SaveColumnLayout();
             _contentSplit.SplitterMoved += (_, __) => SaveSplitterPosition();
@@ -2294,7 +2349,7 @@ namespace DocSets
 
             _nodeMenu.Opening += (_, e) =>
             {
-                SyncSelectionFromTree();
+                SyncSelectionFromTree(_nodeMenu.SourceControl as TreeViewAdv);
                 RefreshContextFolderMenuTexts();
                 var current = GetCurrentItem();
                 UpdateImportSessionMenus(current);
@@ -2307,6 +2362,28 @@ namespace DocSets
                 if (copyLink != null) copyLink.Enabled = linkTarget != null &&
                     !linkTarget.IsLocalOnly && !string.IsNullOrWhiteSpace(linkTarget.Id);
             };
+        }
+
+        private void WireBookmarkTreeEvents(TreeViewAdv tree)
+        {
+            tree.SelectionChanged += (_, __) =>
+            {
+                if (_selectingFromFind || _refreshing) return;
+                if (Control.MouseButtons != MouseButtons.None)
+                {
+                    if (!_treeMouseSelectionPending)
+                        _treeSelectionBeforeMouseGesture = _viewModel.SelectedNodes?.Where(x => x != null).ToList() ?? new List<DocumentItem>();
+                    _treeMouseSelectionPending = true;
+                    return;
+                }
+                SyncSelectionFromTree(tree);
+            };
+            tree.Collapsing += Tree_Collapsing;
+            tree.ItemDrag += (_, e) => BeginTreeDrag(tree, e.Item as TreeNodeAdv[]);
+            tree.DragOver += Tree_DragOver;
+            tree.DragDrop += Tree_DragDrop;
+            tree.KeyDown += Tree_KeyDown;
+            tree.MouseUp += Tree_MouseUp;
         }
 
         private void UpdateImportSessionMenus(DocumentItem current)
@@ -2405,7 +2482,9 @@ namespace DocSets
                 if (item is ToolStripMenuItem menuItem)
                 {
                     var command = menuItem.Tag as WpfCommand ?? GetCommandByText(menuItem.Text);
-                    menuItem.Enabled = command?.CanExecute(current) ?? true;
+                    menuItem.Enabled = !(ReferenceEquals(_selectionTree, _pinTree) &&
+                        menuItem.Tag is ActiveDocumentFolderKind) &&
+                        (command == null || CanExecuteNodeCommand(command, current));
 
                     if (menuItem.DropDownItems.Count > 0)
                     {
@@ -2610,6 +2689,7 @@ namespace DocSets
 
         public void NavigateToSelectedItem()
         {
+            _selectionTree = _tree;
             _showSetsOverview = false;
             RefreshGroupsStrip();
             RebuildTree(preferViewModelSelection: true);
@@ -2728,6 +2808,7 @@ namespace DocSets
 
         private void SelectSetFromButton(ToolStripButton button)
         {
+            _selectionTree = _tree;
             if (_refreshing)
             {
                 return;
@@ -3003,6 +3084,7 @@ namespace DocSets
                 _refreshing = wasRefreshing;
             }
             RestoreSelectionForView(expansionOwner);
+            _experimentalPropertiesPanel.RefreshPinnedItems();
             LoadPropertiesPanel(GetCurrentItem());
         }
 
@@ -3122,6 +3204,7 @@ namespace DocSets
             var result = _findResults[_findIndex];
             var item = result.Item;
             if (item == null) return;
+            _selectionTree = _tree;
 
             var group = result.Group ?? _viewModel.GetSetContainingNode(item);
             if (group != null && (!ReferenceEquals(_viewModel.SelectedSet, group) || _showSetsOverview))
@@ -3160,13 +3243,16 @@ namespace DocSets
         }
         private void RefreshStatus() => _statusLabel.Text = _viewModel.StorageText ?? string.Empty;
 
-        private async void SyncSelectionFromTree()
+        private async void SyncSelectionFromTree(TreeViewAdv tree = null)
         {
-            if (_refreshing) return;
+            if (_refreshing || _selectingFromFind) return;
+            tree = tree ?? _tree;
+            _selectionTree = tree;
 
             // До смены элемента фиксируем обычные свойства прежнего элемента.
             // Jodit сохраняет заметку собственным контуром при событии смены выбора.
             await SaveExperimentalPropertiesAsync();
+            if (!ReferenceEquals(tree, _selectionTree)) return;
 
             var pendingPropertyChange = _classicProperties.GetPendingChangeDescription();
             if (pendingPropertyChange != null) _viewModel.CaptureUndoState(pendingPropertyChange);
@@ -3178,15 +3264,17 @@ namespace DocSets
                 _ = _viewModel.SaveAsync();
             }
 
-            var items = _tree.SelectedNodes.Select(n => (n.Tag as BookmarkTreeNode)?.Item).Where(x => x != null).ToList();
-            var selectionOwner = _showSetsOverview ? _setsOverviewExpansionOwner : (object)_viewModel.SelectedSet;
+            var items = tree.SelectedNodes.Select(n => (n.Tag as BookmarkTreeNode)?.Item).Where(x => x != null).ToList();
+            var isMainTree = ReferenceEquals(tree, _tree);
+            var selectionOwner = !isMainTree ? null :
+                (_showSetsOverview ? _setsOverviewExpansionOwner : (object)_viewModel.SelectedSet);
             if (selectionOwner != null)
             {
                 _selectedItemsByView[selectionOwner] = new HashSet<DocumentItem>(items);
                 SaveLocalState();
             }
 
-            if (_showSetsOverview)
+            if (isMainTree && _showSetsOverview)
             {
                 var selected = items.FirstOrDefault();
                 var rootFolder = selected == null ? null : _viewModel.GetSetContainingNode(selected);
@@ -3375,8 +3463,9 @@ namespace DocSets
                 return;
             }
 
+            _selectionTree = _tree;
             var set = _viewModel.GetSetContainingNode(target);
-            if (set != null && !ReferenceEquals(_viewModel.SelectedSet, set))
+            if (set != null && (!ReferenceEquals(_viewModel.SelectedSet, set) || _showSetsOverview))
             {
                 _showSetsOverview = false;
                 _viewModel.SelectedSet = set;
@@ -3466,7 +3555,8 @@ namespace DocSets
                     _tree.EnsureVisible(firstSelected);
                 }
 
-                if (!ReferenceEquals(selectionOwner, _setsOverviewExpansionOwner))
+                if (!ReferenceEquals(_selectionTree, _pinTree) &&
+                    !ReferenceEquals(selectionOwner, _setsOverviewExpansionOwner))
                     _viewModel.SetSelectedNodes(selectedItems);
 
                 _tree.Invalidate();
@@ -3523,7 +3613,9 @@ namespace DocSets
 
         private DocumentItem GetCurrentItem()
         {
-            var current = _tree.CurrentNode?.Tag as BookmarkTreeNode;
+            var tree = _selectionTree ?? _tree;
+            var node = ReferenceEquals(tree, _pinTree) ? tree.SelectedNode : tree.CurrentNode;
+            var current = node?.Tag as BookmarkTreeNode;
             return current?.Item ?? _viewModel.SelectedNode;
         }
 
@@ -3533,6 +3625,15 @@ namespace DocSets
             command.Execute(parameter);
             RebuildTree();
             RefreshAll();
+        }
+
+        private bool CanExecuteNodeCommand(WpfCommand command, object parameter)
+        {
+            if (ReferenceEquals(_selectionTree, _pinTree) &&
+                (command == _viewModel.AddBookmarkCommand || command == _viewModel.AddFolderCommand ||
+                 command == _viewModel.AddChildFolderCommand || command == _viewModel.PasteNodesCommand ||
+                 command == _viewModel.PasteNodesFromJsonCommand)) return false;
+            return command.CanExecute(parameter);
         }
 
         private void SetTreeActivationMode(TreeActivationMode mode)
@@ -3553,39 +3654,33 @@ namespace DocSets
 
         private void WireTreeActivationBehavior()
         {
-            UnwireTreeActivationBehavior();
-
-            if (_treeActivationMode == TreeActivationMode.ClickOpenDoubleClickProperties)
+            foreach (var tree in new[] { _tree, _pinTree }.Where(tree => tree != null))
             {
-                WireClickOpenDoubleClickPropertiesBehavior();
+                UnwireTreeActivationBehavior(tree);
+                if (_treeActivationMode == TreeActivationMode.ClickOpenDoubleClickProperties)
+                {
+                    tree.NodeMouseClick += Tree_NodeMouseClick_OpenBookmark;
+                    tree.NodeMouseDoubleClick += Tree_NodeMouseDoubleClick_ShowProperties;
+                }
+                else
+                {
+                    tree.NodeMouseDoubleClick += Tree_NodeMouseDoubleClick_OpenBookmark;
+                }
             }
-            else
-            {
-                WireClassicTreeActivationBehavior();
-            }
-
             UpdateActivationModeButtons();
         }
 
         private void UnwireTreeActivationBehavior()
         {
-            _tree.NodeMouseClick -= Tree_NodeMouseClick_OpenBookmark;
-            _tree.NodeMouseDoubleClick -= Tree_NodeMouseDoubleClick_OpenBookmark;
-            _tree.NodeMouseDoubleClick -= Tree_NodeMouseDoubleClick_ShowProperties;
+            UnwireTreeActivationBehavior(_tree);
+            if (_pinTree != null) UnwireTreeActivationBehavior(_pinTree);
         }
 
-        private void WireClassicTreeActivationBehavior()
+        private void UnwireTreeActivationBehavior(TreeViewAdv tree)
         {
-            // Старое поведение: одиночный клик только выбирает, двойной клик открывает закладку.
-            _tree.NodeMouseDoubleClick += Tree_NodeMouseDoubleClick_OpenBookmark;
-        }
-
-        private void WireClickOpenDoubleClickPropertiesBehavior()
-        {
-            // Новое поведение без таймера: одиночный клик сразу открывает закладку,
-            // двойной клик открывает свойства. При двойном клике первый клик уже успевает открыть файл.
-            _tree.NodeMouseClick += Tree_NodeMouseClick_OpenBookmark;
-            _tree.NodeMouseDoubleClick += Tree_NodeMouseDoubleClick_ShowProperties;
+            tree.NodeMouseClick -= Tree_NodeMouseClick_OpenBookmark;
+            tree.NodeMouseDoubleClick -= Tree_NodeMouseDoubleClick_OpenBookmark;
+            tree.NodeMouseDoubleClick -= Tree_NodeMouseDoubleClick_ShowProperties;
         }
 
         private void SelectSet(DocumentItem set)
@@ -3651,11 +3746,13 @@ namespace DocSets
 
         private void Tree_MouseUp(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && _treeMouseSelectionPending)
+            var tree = (TreeViewAdv)sender;
+            if (e.Button == MouseButtons.Left && (_treeMouseSelectionPending ||
+                (!ReferenceEquals(_selectionTree, tree) && tree.GetNodeAt(e.Location) != null)))
             {
                 _treeMouseSelectionPending = false;
                 _treeSelectionBeforeMouseGesture = null;
-                SyncSelectionFromTree();
+                SyncSelectionFromTree(tree);
                 return;
             }
             if (e.Button != MouseButtons.Right)
@@ -3663,45 +3760,52 @@ namespace DocSets
                 return;
             }
 
-            if (_tree.UseColumns && e.Y <= _tree.ColumnHeaderHeight)
+            if (tree.UseColumns && e.Y <= tree.ColumnHeaderHeight)
             {
-                ShowHeaderMenu(e.Location);
+                ShowHeaderMenu(tree, e.Location);
                 return;
             }
 
-            var node = _tree.GetNodeAt(e.Location);
+            var node = tree.GetNodeAt(e.Location);
             if (node != null && !node.IsSelected)
             {
-                _tree.ClearSelection();
+                tree.ClearSelection();
                 node.IsSelected = true;
-                _tree.SelectedNode = node;
+                tree.SelectedNode = node;
                 //_tree.CurrentNode = node;
-                SyncSelectionFromTree();
+                SyncSelectionFromTree(tree);
             }
 
             var contextItem = (node?.Tag as BookmarkTreeNode)?.Item;
-            if (_showSetsOverview && (contextItem == null || (contextItem.NodeType == NodeType.Folder && contextItem.IsRootChild)))
+            if (ReferenceEquals(tree, _tree) && _showSetsOverview &&
+                (contextItem == null || (contextItem.NodeType == NodeType.Folder && contextItem.IsRootChild)))
             {
                 _groupMenu.Tag = contextItem;
-                _groupMenu.Show(_tree, e.Location);
+                _groupMenu.Show(tree, e.Location);
             }
             else
             {
-                _nodeMenu.Show(_tree, e.Location);
+                _nodeMenu.Show(tree, e.Location);
             }
         }
 
         private async void Tree_DragDrop(object sender, DragEventArgs e)
         {
+            var tree = (TreeViewAdv)sender;
             if (e.Data?.GetDataPresent(DockWorkspaceControl.DockPanelDragFormat) == true)
             {
                 e.Effect = DragDropEffects.None;
                 return;
             }
-            var target = (_tree.DropPosition.Node?.Tag as BookmarkTreeNode)?.Item;
-            var position = ConvertDropPosition(_tree.DropPosition.Position);
+            var target = (tree.DropPosition.Node?.Tag as BookmarkTreeNode)?.Item;
+            if (ReferenceEquals(tree, _pinTree))
+            {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+            var position = ConvertDropPosition(tree.DropPosition.Position);
             var copy = IsCopyDrag(e);
-            var fullTree = _showSetsOverview;
+            var fullTree = ReferenceEquals(tree, _tree) && _showSetsOverview;
 
             if (copy)
             {
@@ -3720,7 +3824,7 @@ namespace DocSets
             RefreshStatus();
         }
 
-        private void BeginTreeDrag(TreeNodeAdv[] draggedNodes)
+        private void BeginTreeDrag(TreeViewAdv tree, TreeNodeAdv[] draggedNodes)
         {
             var nodes = draggedNodes?.Where(x => x != null).ToArray() ?? Array.Empty<TreeNodeAdv>();
             if (nodes.Length == 0) return;
@@ -3744,11 +3848,11 @@ namespace DocSets
             else data = new DataObject();
             data.SetData(typeof(TreeNodeAdv[]), nodes);
 
-            var effect = _tree.DoDragDrop(data, DragDropEffects.Move | DragDropEffects.Copy);
+            var effect = tree.DoDragDrop(data, DragDropEffects.Move | DragDropEffects.Copy);
             _treeSelectionBeforeMouseGesture = null;
             if (effect == DragDropEffects.Move)
             {
-                SyncSelectionFromTree();
+                SyncSelectionFromTree(tree);
                 return;
             }
 
@@ -3758,15 +3862,21 @@ namespace DocSets
 
         private void Tree_DragOver(object sender, DragEventArgs e)
         {
+            var tree = (TreeViewAdv)sender;
             if (e.Data?.GetDataPresent(DockWorkspaceControl.DockPanelDragFormat) == true)
             {
                 e.Effect = DragDropEffects.None;
                 return;
             }
-            var target = (_tree.DropPosition.Node?.Tag as BookmarkTreeNode)?.Item;
-            var position = ConvertDropPosition(_tree.DropPosition.Position);
+            var target = (tree.DropPosition.Node?.Tag as BookmarkTreeNode)?.Item;
+            if (ReferenceEquals(tree, _pinTree))
+            {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+            var position = ConvertDropPosition(tree.DropPosition.Position);
             var copy = IsCopyDrag(e);
-            var fullTree = _showSetsOverview;
+            var fullTree = ReferenceEquals(tree, _tree) && _showSetsOverview;
             var valid = copy
                 ? _viewModel.CanCopySelectedNodesTo(target, position, fullTree)
                 : _viewModel.CanMoveSelectedNodesTo(target, position, fullTree);
@@ -3794,6 +3904,8 @@ namespace DocSets
 
         private void Tree_KeyDown(object sender, KeyEventArgs e)
         {
+            var tree = (TreeViewAdv)sender;
+            if (!ReferenceEquals(tree, _selectionTree)) SyncSelectionFromTree(tree);
             if (e.Control && e.KeyCode == Keys.Z)
             {
                 _ = _viewModel.UndoManyAsync(1);
@@ -3807,7 +3919,7 @@ namespace DocSets
                 return;
             }
 
-            if (_showSetsOverview)
+            if (ReferenceEquals(tree, _tree) && _showSetsOverview)
             {
                 var item = GetCurrentItem();
                 if (e.KeyCode == Keys.Enter)
@@ -3848,7 +3960,12 @@ namespace DocSets
             }
 
             if (e.Control && (e.KeyCode == Keys.C || e.KeyCode == Keys.Insert)) { Execute(_viewModel.CopySelectedNodesCommand, GetCurrentItem()); e.Handled = true; }
-            else if ((e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert)) { Execute(_viewModel.PasteNodesCommand, GetCurrentItem()); e.Handled = true; }
+            else if ((e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert))
+            {
+                if (!ReferenceEquals(tree, _pinTree))
+                    Execute(_viewModel.PasteNodesCommand, GetCurrentItem());
+                e.Handled = true;
+            }
             else if (e.KeyCode == Keys.Delete)
             {
                 var item = GetCurrentItem();

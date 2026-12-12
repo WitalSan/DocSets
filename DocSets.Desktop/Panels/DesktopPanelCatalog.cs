@@ -30,6 +30,7 @@ internal static class DesktopPanelCatalog
             new DesktopPanelDefinition(DocSetsPanelIds.Code, "Код", DockState.Document, true),
             new DesktopPanelDefinition(DocSetsPanelIds.Preview, "Preview", DockState.Document, true),
             new DesktopPanelDefinition(DocSetsPanelIds.Note, "Заметка", DockState.Document, true),
+            new DesktopPanelDefinition(DocSetsPanelIds.Pin, "Pin", DockState.DockRight, true),
             new DesktopPanelDefinition(DocSetsPanelIds.Search, "Поиск", DockState.DockBottom, true),
             new DesktopPanelDefinition(DocSetsPanelIds.Log, "Лог", DockState.DockBottom, false)
         };

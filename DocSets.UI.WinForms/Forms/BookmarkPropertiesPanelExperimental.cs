@@ -22,6 +22,7 @@ namespace DocSets
         private readonly NumericUpDown columnBox = new NumericUpDown();
         private readonly RichTextBox codeTextBox = new RichTextBox();
         private readonly RichTextBox livePreviewTextBox = new RichTextBox();
+        private readonly PinnedItemsPanel _pinnedItems = new PinnedItemsPanel();
         private readonly BookmarkBreadcrumb codeSymbolLabel = new BookmarkBreadcrumb();
         private readonly Button copyCodeButton = new Button();
         private readonly Button refreshCodeButton = new Button();
@@ -88,10 +89,17 @@ namespace DocSets
 
         public Task AttachJoditAsync(DocSetsViewModel viewModel, DocSetsWinFormsControl owner)
         {
+            _pinnedItems.Attach(viewModel, owner);
             return joditComment.AttachAsync(viewModel, owner, owner?.CurrentCommentItem);
         }
 
-        public Task CommitPendingCommentAsync() => joditComment.CommitPendingEditAsync();
+        public void RefreshPinnedItems() => _pinnedItems.RefreshPins();
+
+        public async Task CommitPendingCommentAsync()
+        {
+            await joditComment.CommitPendingEditAsync();
+            await _pinnedItems.CommitPendingEditsAsync();
+        }
 
         public void SetJoditAssetDirectory(string value)
             => joditComment.SetAssetDirectory(value);
@@ -129,7 +137,11 @@ namespace DocSets
         }
 
         public string CaptureDockLayout() => dockWorkspace.CaptureLayout();
-        public void RestoreDockLayout(string json) => dockWorkspace.RestoreLayout(json);
+        public void RestoreDockLayout(string json)
+        {
+            dockWorkspace.RestoreLayout(json);
+            if (!_externalDocking) dockWorkspace.ShowNewPanel(DocSetsPanelIds.Pin);
+        }
         public void ResetDockLayout() => dockWorkspace.ResetLayout();
         public void PopulatePanelsMenu(ToolStripItemCollection items, Action beforePanelActivation = null)
             => dockWorkspace.PopulatePanelsMenu(items, beforePanelActivation);
@@ -146,7 +158,8 @@ namespace DocSets
                 [DocSetsPanelIds.Preview] = dockWorkspace.Unregister(DocSetsPanelIds.Preview),
                 [DocSetsPanelIds.Note] = dockWorkspace.Unregister("commentJodit"),
                 [DocSetsPanelIds.Search] = dockWorkspace.Unregister(DocSetsPanelIds.Search),
-                [DocSetsPanelIds.Log] = dockWorkspace.Unregister(DocSetsPanelIds.Log)
+                [DocSetsPanelIds.Log] = dockWorkspace.Unregister(DocSetsPanelIds.Log),
+                [DocSetsPanelIds.Pin] = dockWorkspace.Unregister(DocSetsPanelIds.Pin)
             };
             dockWorkspace.SetToolbarVisible(false);
             dockWorkspace.ActivatePanel(DocSetsPanelIds.Properties);
@@ -419,6 +432,7 @@ namespace DocSets
             dockWorkspace.Register("code", "Код", codeRoot);
             dockWorkspace.Register("preview", "Preview", livePreviewTextBox);
             dockWorkspace.Register("commentJodit", "Заметка", joditComment);
+            dockWorkspace.Register(DocSetsPanelIds.Pin, "Pin", _pinnedItems);
             dockWorkspace.Register("log", "Лог", logControl, visibleByDefault: false);
             root.Controls.Add(dockWorkspace, 0, 2);
         }
