@@ -112,6 +112,10 @@ namespace DocSets
                 JsonConvert.SerializeObject(mime ?? "image/png") + "," +
                 JsonConvert.SerializeObject(name ?? "test.png") + ")");
 
+        internal Task SimulateLinkPasteAsync(string html, string text)
+            => webView.ExecuteScriptAsync("window.docsetsTestLinkPaste(" +
+                JsonConvert.SerializeObject(html) + "," + JsonConvert.SerializeObject(text) + ")");
+
         internal Task SimulateMixedPasteAsync(
             string html, string text, string base64, string mime, string name, string choice)
             => webView.ExecuteScriptAsync("window.docsetsTestMixedPaste(" +
@@ -507,20 +511,30 @@ namespace DocSets
         public void InsertResolvedLink(DocumentLink link)
         {
             if (!ready || link == null || string.IsNullOrWhiteSpace(link.Target)) return;
+            var href = GetEditorLinkHref(link);
+            var payload = new { caption = string.IsNullOrWhiteSpace(link.Caption) ? link.Target : link.Caption, href };
+            _ = webView.ExecuteScriptAsync("window.docsetsInsertResolvedLink(" +
+                JsonConvert.SerializeObject(payload) + ")");
+            FocusEditor();
+        }
+
+        public static string GetEditorLinkHref(DocumentLink link)
+        {
             var target = link.Target.Trim();
+            if (link.Kind == DocumentLinkKind.Bookmark &&
+                target.StartsWith(DocumentLink.EmbeddedBookmarkPrefix, StringComparison.Ordinal))
+                return "https://docsets.local/bookmark/" + Uri.EscapeDataString(DocumentLink.EmbeddedBookmarkPrefix)
+                    + target.Substring(DocumentLink.EmbeddedBookmarkPrefix.Length);
+
             if (link.Kind == DocumentLinkKind.Symbol && !string.IsNullOrWhiteSpace(link.Project))
                 target = link.Project.Trim() + "|" + target;
             if (link.Kind == DocumentLinkKind.Symbol && !string.IsNullOrWhiteSpace(link.SourceId))
                 target = link.SourceId.Trim() + "|" + target;
             if (link.Kind == DocumentLinkKind.File && !string.IsNullOrWhiteSpace(link.SourceId))
                 target = link.SourceId.Trim() + "|" + target;
-            var href = link.Kind == DocumentLinkKind.Url
+            return link.Kind == DocumentLinkKind.Url
                 ? target
                 : "https://docsets.local/" + link.Kind.ToString().ToLowerInvariant() + "/" + Uri.EscapeDataString(target);
-            var payload = new { caption = string.IsNullOrWhiteSpace(link.Caption) ? link.Target : link.Caption, href };
-            _ = webView.ExecuteScriptAsync("window.docsetsInsertResolvedLink(" +
-                JsonConvert.SerializeObject(payload) + ")");
-            FocusEditor();
         }
 
         public void InsertEmbeddedBookmarkLink(DocumentLink link)

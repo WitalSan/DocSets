@@ -18,6 +18,7 @@ namespace DocSets
         public const int CommandId = 0x0100;
         public const int AddBookmarkFromEditorCommandId = 0x0101;
         public const int FindBookmarkFromEditorCommandId = 0x0102;
+        public const int CopyLinkFromEditorCommandId = 0x0103;
 
         /// <summary>
         /// Command menu group (command set GUID).
@@ -51,6 +52,9 @@ namespace DocSets
             var findBookmarkCommandId = new CommandID(CommandSet, FindBookmarkFromEditorCommandId);
             var findBookmarkItem = new MenuCommand(this.ExecuteFindBookmarkFromEditor, findBookmarkCommandId);
             commandService.AddCommand(findBookmarkItem);
+
+            var copyLinkCommandId = new CommandID(CommandSet, CopyLinkFromEditorCommandId);
+            commandService.AddCommand(new MenuCommand(ExecuteCopyLinkFromEditor, copyLinkCommandId));
         }
 
         /// <summary>
@@ -115,6 +119,26 @@ namespace DocSets
                 if (window?.Content is DocSetsWinFormsHostControl host)
                 {
                     await host.FindBookmarksFromEditorAsync();
+                }
+            });
+        }
+
+        private void ExecuteCopyLinkFromEditor(object sender, EventArgs e)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            package.JoinableTaskFactory.RunAsync(async delegate
+            {
+                try
+                {
+                    await package.JoinableTaskFactory.SwitchToMainThreadAsync(package.DisposalToken);
+                    var window = package.FindToolWindow(typeof(DocSetsToolWindow), 0, true);
+                    if (window?.Content is DocSetsWinFormsHostControl host)
+                        await host.CopyLinkFromEditorAsync();
+                }
+                catch (Exception exception)
+                {
+                    DocSetsLog.Current.Error("Links", "Не удалось скопировать ссылку из редактора.", exception);
                 }
             });
         }

@@ -114,6 +114,17 @@ namespace DocSets.Tests
             Assert.True(DocumentLinkService.TryGetEmbeddedBookmark(
                 activatedLink.Substring("bookmark:".Length), out var restored));
             Assert.Equal(selectedCode, restored.EditorState.SelectedText);
+
+            editor.LoadComment("<p>Code:</p>");
+            await WaitUntilAsync(async () => !(await editor.GetCurrentCommentAsync())
+                .Contains("data-docsets-code-bookmark="), "Jodit не очистил заметку перед вставкой.");
+            await editor.SetTestSelectionAsync(5);
+            var href = HtmlWebEditorCommentControl.GetEditorLinkHref(codeLink);
+            var clipboardHtml = HtmlWebEditorCommentControl.BuildClipboardHtml(
+                "<a data-docsets-copy-link=\"1\" href=\"" + href + "\">Фрагмент кода</a>");
+            await editor.SimulateLinkPasteAsync(clipboardHtml, DocumentLinkService.ToMarkdown(codeLink));
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == savedHtml,
+                "Вставка ссылки должна создать тот же HTML, что и перетаскивание выделенного кода.");
         }
 
         private static DocumentItem CreateCodeBookmark(string selectedText) => new DocumentItem

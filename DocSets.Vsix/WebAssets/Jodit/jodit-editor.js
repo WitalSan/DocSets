@@ -611,8 +611,39 @@
   }
 
   function insertFormattedHtml(html, plainText) {
+    if (insertCopiedLink(html)) return;
     lastPastedPlainText = plainText == null ? null : String(plainText);
     insertHtmlAndSelect(html);
+  }
+
+  function insertCopiedLink(html) {
+    if (!/data-docsets-copy-link|embedded-v1:/i.test(html) &&
+        !/embedded-v1%3a/i.test(html)) return false;
+    const template = document.createElement('template');
+    const fragment = /<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/i.exec(html);
+    template.innerHTML = fragment ? fragment[1] : html;
+    const nodes = Array.from(template.content.childNodes).filter(node =>
+      node.nodeType !== Node.COMMENT_NODE && node.nodeName !== 'META' &&
+      (node.nodeType !== Node.TEXT_NODE || node.textContent.trim()));
+    if (nodes.length !== 1 || nodes[0].nodeName !== 'A') return false;
+    const anchor = nodes[0];
+    const href = anchor.getAttribute('href') || '';
+    const target = fromEditorLink(href);
+    const embedded = /^bookmark:embedded-v1:([a-z0-9_-]+)$/i.exec(target);
+    if (embedded) {
+      const inserted = window.docsetsInsertEmbeddedBookmarkLink({
+        href: 'https://docsets.local/bookmark/embedded-v1',
+        bookmark: embedded[1]
+      });
+      if (inserted) lastPastedPlainText = null;
+      return inserted;
+    }
+    if (anchor.getAttribute('data-docsets-copy-link') !== '1' ||
+        !/^(symbol|file|bookmark):/i.test(target) ||
+        !/^https:\/\/docsets\.local\//i.test(href)) return false;
+    const inserted = window.docsetsInsertResolvedLink({ href, caption: anchor.textContent });
+    if (inserted) lastPastedPlainText = null;
+    return inserted;
   }
 
   function insertFormattedHtmlWithImages(html, plainText, files) {
@@ -1608,6 +1639,16 @@
     return insertImageFiles([
       new File([bytes], name || 'test.png', { type: mime || 'image/png' })
     ]);
+  };
+
+  window.docsetsTestLinkPaste = (html, text) => {
+    if (!editor) return false;
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/html', html);
+    clipboardData.setData('text/plain', text);
+    return !editor.editor.dispatchEvent(new ClipboardEvent('paste', {
+      bubbles: true, cancelable: true, clipboardData
+    }));
   };
 
   window.docsetsTestMixedPaste = (html, text, base64, mime, name, choice) => {

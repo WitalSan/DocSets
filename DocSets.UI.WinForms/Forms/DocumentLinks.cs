@@ -60,7 +60,7 @@ namespace DocSets
         }
 
         public static async Task<DocumentLink> ResolveDroppedCodeAsync(
-            DocSetsViewModel viewModel, string draggedText)
+            DocSetsViewModel viewModel, string draggedText, DocumentItem capturedBookmark = null)
         {
             if (viewModel == null || string.IsNullOrWhiteSpace(draggedText)) return null;
 
@@ -69,7 +69,8 @@ namespace DocSets
                 return await ResolveDroppedSymbolAsync(viewModel, draggedText);
             }
 
-            var bookmark = await viewModel.CreateBookmarkFromActiveDocumentAsync(showErrors: false);
+            var bookmark = capturedBookmark ??
+                await viewModel.CreateBookmarkFromActiveDocumentAsync(showErrors: false);
             if (IsTransferredSelection(bookmark?.EditorState, draggedText))
             {
                 return CreateEmbeddedBookmarkLink(bookmark);

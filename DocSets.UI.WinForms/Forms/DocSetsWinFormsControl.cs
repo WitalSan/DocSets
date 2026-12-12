@@ -294,6 +294,40 @@ namespace DocSets
             return System.Threading.Tasks.Task.CompletedTask;
         }
 
+        public async System.Threading.Tasks.Task CopyLinkFromEditorAsync()
+        {
+            var bookmark = await _viewModel.CreateBookmarkFromActiveDocumentAsync(showErrors: false);
+            if (bookmark == null) return;
+
+            var link = bookmark.EditorState?.HasSelection == true
+                ? await DocumentLinkService.ResolveDroppedCodeAsync(
+                    _viewModel, bookmark.EditorState.SelectedText, bookmark)
+                : null;
+            if (link == null)
+            {
+                var hasSymbol = !string.IsNullOrWhiteSpace(bookmark.Symbol);
+                link = new DocumentLink
+                {
+                    Kind = hasSymbol ? DocumentLinkKind.Symbol : DocumentLinkKind.File,
+                    Target = hasSymbol ? bookmark.Symbol : bookmark.Path,
+                    Caption = bookmark.Name,
+                    Project = bookmark.Project,
+                    SourceId = bookmark.SourceId
+                };
+            }
+            if (string.IsNullOrWhiteSpace(link.Target)) return;
+
+            var caption = System.Net.WebUtility.HtmlEncode(
+                string.IsNullOrWhiteSpace(link.Caption) ? link.Target : link.Caption);
+            var href = System.Net.WebUtility.HtmlEncode(HtmlWebEditorCommentControl.GetEditorLinkHref(link));
+            var data = new DataObject();
+            data.SetData(DataFormats.UnicodeText, DocumentLinkService.ToMarkdown(link));
+            data.SetData(DataFormats.Html,
+                HtmlWebEditorCommentControl.BuildClipboardHtml(
+                    "<a data-docsets-copy-link=\"1\" href=\"" + href + "\">" + caption + "</a>"));
+            Clipboard.SetDataObject(data, true);
+        }
+
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
