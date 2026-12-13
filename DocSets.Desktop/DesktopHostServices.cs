@@ -43,12 +43,12 @@ internal sealed class DesktopNavigationService : INavigationService
         _pathResolver = pathResolver ?? throw new ArgumentNullException(nameof(pathResolver));
     }
 
-    public Task OpenBookmarkAsync(DocumentItem item)
+    public Task<bool> OpenBookmarkAsync(DocumentItem item)
     {
         var path = _pathResolver(item);
-        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-        return Task.CompletedTask;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Task.FromResult(false);
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        return Task.FromResult(true);
     }
 
     public Task<bool> OpenSymbolAsync(string symbol, string project)

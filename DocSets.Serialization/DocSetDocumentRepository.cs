@@ -173,6 +173,7 @@ namespace DocSets
                 Color = source.Color,
                 CreatedAtUtc = source.CreatedAtUtc,
                 ModifiedAtUtc = source.ModifiedAtUtc,
+                LastOpenedAtUtc = source.LastOpenedAtUtc,
                 TagIds = source.TagIds?.ToList() ?? new List<string>(),
                 EditorState = source.EditorState?.Clone(),
                 Children = new ObservableCollection<DocumentItem>()
@@ -203,6 +204,7 @@ namespace DocSets
                 Color = item.Color,
                 CreatedAtUtc = item.CreatedAtUtc,
                 ModifiedAtUtc = item.ModifiedAtUtc,
+                LastOpenedAtUtc = item.LastOpenedAtUtc,
                 TagIds = item.TagIds?.Count > 0 ? item.TagIds.ToList() : null,
                 EditorState = item.EditorState?.Clone()
             };

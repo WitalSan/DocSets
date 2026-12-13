@@ -350,12 +350,7 @@ internal sealed class OneNoteImportService
         var resumablePageId = Attribute(source, "ID");
         if (_completedPageIds.Contains(resumablePageId))
         {
-            var placeholder = new DocumentItem
-            {
-                Name = NameOf(source, "Page"), Id = links.IdFor(source),
-                NodeType = NodeType.Item, Type = BookmarkType.Empty,
-                ContentFormat = ContentFormat.Html
-            };
+            var placeholder = CreateImportNode(NameOf(source, "Page"), links.IdFor(source), NodeType.Item);
             targetParent.Children.Add(placeholder);
             var resumedChildren = source.Elements().Where(x => x.Name.LocalName == "Page").ToList();
             if (resumedChildren.Count > 0)
@@ -413,15 +408,7 @@ internal sealed class OneNoteImportService
             _profile.RecordPageStage(pageTiming, "Конвертация в HTML (CPU)", converterCpuElapsed);
             using (_profile.Measure(ProfileNodes, pageTiming, "Создание Note"))
             {
-                importedPage = new DocumentItem
-                {
-                    Name = pageName,
-                    Id = nodeId,
-                    NodeType = NodeType.Item,
-                    Type = BookmarkType.Empty,
-                    ContentFormat = ContentFormat.Html,
-                    Content = html
-                };
+                importedPage = CreateImportNode(pageName, nodeId, NodeType.Item, html);
                 targetParent.Children.Add(importedPage);
             }
             RegisterImportedPage(pageId, importedPage, page);
@@ -447,15 +434,7 @@ internal sealed class OneNoteImportService
                 failedNodeId, "");
             using (_profile.Measure(ProfileNodes, pageTiming, "Создание Note"))
             {
-                importedPage = new DocumentItem
-                {
-                    Name = pageName,
-                    Id = failedNodeId,
-                    NodeType = NodeType.Item,
-                    Type = BookmarkType.Empty,
-                    ContentFormat = ContentFormat.Html,
-                    Content = DiagnosticPlaceholder(reportEntry)
-                };
+                importedPage = CreateImportNode(pageName, failedNodeId, NodeType.Item, DiagnosticPlaceholder(reportEntry));
                 targetParent.Children.Add(importedPage);
             }
             result.Pages++;
@@ -585,6 +564,7 @@ internal sealed class OneNoteImportService
             Color = source.Color,
             CreatedAtUtc = source.CreatedAtUtc,
             ModifiedAtUtc = source.ModifiedAtUtc,
+            LastOpenedAtUtc = source.LastOpenedAtUtc,
             ModifiedInSolution = source.ModifiedInSolution,
             TagIds = source.TagIds?.ToList() ?? new List<string>(),
             EditorState = source.EditorState?.Clone(),
@@ -1631,15 +1611,24 @@ internal sealed class OneNoteImportService
         return match.Success ? match.Value : sourceId ?? string.Empty;
     }
 
-    private static DocumentItem Folder(string name, string id = "") => new()
+    private static DocumentItem Folder(string name, string id = "") => CreateImportNode(name, id, NodeType.Folder);
+
+    private static DocumentItem CreateImportNode(string name, string id, NodeType type, string content = "")
     {
-        Id = id,
-        Name = name,
-        NodeType = NodeType.Folder,
-        Type = BookmarkType.Empty,
-        ContentFormat = ContentFormat.Html,
-        IsExpanded = true
-    };
+        var now = DateTimeOffset.UtcNow;
+        return new DocumentItem
+        {
+            Id = id,
+            Name = name,
+            NodeType = type,
+            Type = BookmarkType.Empty,
+            ContentFormat = ContentFormat.Html,
+            Content = content,
+            CreatedAtUtc = now,
+            ModifiedAtUtc = now,
+            IsExpanded = type == NodeType.Folder
+        };
+    }
 
     private sealed class OneNoteLinkMap
     {

@@ -11,6 +11,7 @@ namespace DocSets
     internal sealed class BookmarkPropertiesPanelExperimental : UserControl
     {
         private readonly TextBox nameTextBox = new TextBox();
+        private readonly BookmarkDateFields _dates = new BookmarkDateFields();
         private readonly CheckBox folderCheckBox = new CheckBox();
         private readonly RadioButton emptyButton = new RadioButton();
         private readonly RadioButton symbolButton = new RadioButton();
@@ -188,6 +189,7 @@ namespace DocSets
                 loadedAllPinned = value != null && allPinned;
                 Enabled = true;
                 nameTextBox.Text = value?.Name ?? string.Empty;
+                _dates.ShowItem(multiple ? null : value);
                 folderCheckBox.Checked = value?.NodeType == NodeType.Folder;
                 var type = value?.Type ?? BookmarkType.Empty;
                 emptyButton.Checked = type == BookmarkType.Empty;
@@ -567,7 +569,7 @@ namespace DocSets
 
         private Control CreateDetailsLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, RowCount = 5, Padding = new Padding(2, 3, 2, 3) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, RowCount = 6, Padding = new Padding(2, 3, 2, 3) };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -594,8 +596,15 @@ namespace DocSets
             pos.Controls.Add(new Label { Text = "Колонка", AutoSize = true, Padding = new Padding(8, 5, 3, 0) }); pos.Controls.Add(columnBox);
             root.Controls.Add(pos, 1, 4); root.SetColumnSpan(pos, 3);
 
-            for (var i = 0; i < 5; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.Controls.Add(_dates, 0, 5);
+            root.SetColumnSpan(_dates, 4);
+            for (var i = 0; i < root.RowCount; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             return root;
+        }
+
+        internal void RefreshDates(DocumentItem value)
+        {
+            if (!multipleSelection && ReferenceEquals(item, value)) _dates.ShowItem(value);
         }
 
         private FlowLayoutPanel CreatePalette()

@@ -30,6 +30,8 @@ namespace DocSets.Tests
                 if (filter == "all" || filter == "links")
                     new ExternalSymbolDropIntegrationTests()
                         .NoteLinksOpenNotesAndAnchors();
+                if (filter == "all" || filter == "search")
+                    BookmarkSearchColumnsIntegrationTests.Run();
                 if (filter == "onenote")
                 {
                     var notebookPath = args.Length > 1 ? args[1] :

@@ -66,6 +66,15 @@ namespace DocSets
         [JsonProperty("propertiesDockLayout", NullValueHandling = NullValueHandling.Ignore)]
         public string PropertiesDockLayout { get; set; } = "";
 
+        [JsonProperty("searchColumns")]
+        public List<ColumnLayout> SearchColumns { get; set; } = new List<ColumnLayout>();
+
+        [JsonProperty("searchSortColumn", NullValueHandling = NullValueHandling.Ignore)]
+        public string SearchSortColumn { get; set; }
+
+        [JsonProperty("searchSortDescending", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool SearchSortDescending { get; set; }
+
         [JsonProperty("newNoteContentFormat")]
         [JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
         public ContentFormat NewNoteContentFormat { get; set; } = ContentFormat.Html;
@@ -454,6 +463,7 @@ namespace DocSets
                 Color = item.Color,
                 CreatedAtUtc = item.CreatedAtUtc,
                 ModifiedAtUtc = item.ModifiedAtUtc,
+                LastOpenedAtUtc = item.LastOpenedAtUtc,
                 ModifiedInSolution = item.ModifiedInSolution ?? "",
                 TagIds = item.TagIds?.Count > 0 ? item.TagIds.ToList() : null,
                 EditorState = item.EditorState?.Clone()
@@ -521,6 +531,7 @@ namespace DocSets
                 Color = source.Color,
                 CreatedAtUtc = source.CreatedAtUtc,
                 ModifiedAtUtc = source.ModifiedAtUtc,
+                LastOpenedAtUtc = source.LastOpenedAtUtc,
                 ModifiedInSolution = source.ModifiedInSolution ?? "",
                 TagIds = source.TagIds?.ToList() ?? new List<string>(),
                 EditorState = source.EditorState?.Clone(),
@@ -671,6 +682,9 @@ namespace DocSets
 
         [JsonProperty("modifiedAtUtc", NullValueHandling = NullValueHandling.Ignore)]
         public DateTimeOffset? ModifiedAtUtc { get; set; }
+
+        [JsonProperty("lastOpenedAtUtc", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTimeOffset? LastOpenedAtUtc { get; set; }
 
         [JsonProperty("modifiedInSolution", NullValueHandling = NullValueHandling.Ignore)]
         public string ModifiedInSolution { get; set; }
@@ -829,6 +843,7 @@ namespace DocSets
         private BookmarkColor color;
         private DateTimeOffset? createdAtUtc;
         private DateTimeOffset? modifiedAtUtc;
+        private DateTimeOffset? _lastOpenedAtUtc;
         private string modifiedInSolution = "";
         private int line = 1;
         private int column = 1;
@@ -1008,6 +1023,13 @@ namespace DocSets
         {
             get => modifiedAtUtc;
             set => SetProperty(ref modifiedAtUtc, value);
+        }
+
+        [JsonIgnore]
+        public DateTimeOffset? LastOpenedAtUtc
+        {
+            get => _lastOpenedAtUtc;
+            set => SetProperty(ref _lastOpenedAtUtc, value);
         }
 
         [JsonIgnore]
@@ -1295,6 +1317,7 @@ namespace DocSets
                 Color = Color,
                 CreatedAtUtc = CreatedAtUtc,
                 ModifiedAtUtc = ModifiedAtUtc,
+                LastOpenedAtUtc = LastOpenedAtUtc,
                 ModifiedInSolution = ModifiedInSolution,
                 TagIds = TagIds.ToList(),
                 EditorState = EditorState?.Clone(),

@@ -29,10 +29,14 @@ namespace DocSets.Tests
                 "<p><strong>Sample</strong>.<em>Run</em></p>" +
                 "<p><strong>Sample</strong>.Run&lt;T&gt;</p><p>Sample.<b>Run</b>(int);</p>" +
                 "<p><b>Sample</b>.Missing</p>");
-            sourceGroup.Children.Add(source);
+            await model.AddPreparedBookmarkAsync(source, sourceGroup, null);
+            Assert.True(source.CreatedAtUtc.HasValue);
+            Assert.Equal(source.CreatedAtUtc, source.ModifiedAtUtc);
+            Assert.True(!source.LastOpenedAtUtc.HasValue);
             separateGroup.Children.Add(symbolNote);
             separateGroup.Children.Add(fileNote);
             model.SetSelectedNodes(new[] { source });
+            var undoCount = model.UndoOperations.Count;
 
             using (var form = new Form { Width = 700, Height = 500, ShowInTaskbar = false })
             using (var editor = new JoditCommentControl(Path.Combine(root, "NoteLinkWebView")))
@@ -43,6 +47,8 @@ namespace DocSets.Tests
                 await window.AttachAsync(model, null, source);
                 await WaitAsync(async () => editor.IsReady &&
                     (await editor.GetCurrentCommentAsync()).Contains("К заметке символа"));
+                Assert.True(source.LastOpenedAtUtc.HasValue);
+                Assert.Equal(source.CreatedAtUtc, source.ModifiedAtUtc);
 
                 await editor.SimulateFirstLinkClickAsync();
                 await WaitAsync(async () => ReferenceEquals(model.SelectedNode, symbolNote) &&
@@ -53,6 +59,9 @@ namespace DocSets.Tests
                 await WaitAsync(async () => ReferenceEquals(model.SelectedNode, fileNote) &&
                     await editor.GetSelectedTextAsync() == "Целевой фрагмент");
                 Assert.Equal(0, host.OpenedCode);
+                Assert.True(symbolNote.LastOpenedAtUtc.HasValue && fileNote.LastOpenedAtUtc.HasValue);
+                Assert.True(!fileNote.CreatedAtUtc.HasValue && !fileNote.ModifiedAtUtc.HasValue);
+                Assert.Equal(undoCount, model.UndoOperations.Count);
                 Assert.True(model.SelectNoteById("missing-note") == null);
                 Assert.True(ReferenceEquals(model.SelectedNode, fileNote));
 
@@ -99,6 +108,30 @@ namespace DocSets.Tests
                 }
                 Assert.True(firstWasSelected);
             }
+
+            var beforeOpen = fileNote.LastOpenedAtUtc;
+            host.NavigationSucceeds = false;
+            await model.OpenBookmarkAsync(fileNote);
+            Assert.Equal(beforeOpen, fileNote.LastOpenedAtUtc);
+
+            model.CaptureUndoState("Изменить название", new[] { fileNote });
+            fileNote.Name = "Новое название";
+            model.MarkBookmarkModified(fileNote);
+            Assert.True(fileNote.ModifiedAtUtc.HasValue && !fileNote.CreatedAtUtc.HasValue);
+            host.NavigationSucceeds = true;
+            await model.OpenBookmarkAsync(fileNote);
+            var lastOpened = fileNote.LastOpenedAtUtc;
+            Assert.True(lastOpened > beforeOpen);
+            await model.UndoManyAsync(1);
+
+            var restored = await new DocSetDocumentRepository().OpenAsync(model.ActiveDocSetDirectory);
+            var restoredFile = restored.State.Sets.SelectMany(set => set.Children).Single(node => node.Id == fileNote.Id);
+            Assert.Equal("file-note", restoredFile.Name);
+            Assert.Equal(lastOpened, restoredFile.LastOpenedAtUtc);
+            Assert.True(!restoredFile.ModifiedAtUtc.HasValue);
+            var restoredSource = restored.State.Sets.SelectMany(set => set.Children).Single(node => node.Id == source.Id);
+            Assert.Equal(source.CreatedAtUtc, restoredSource.CreatedAtUtc);
+            Assert.Equal(source.ModifiedAtUtc, restoredSource.ModifiedAtUtc);
         }
 
         private static DocumentItem CreateNote(string id, BookmarkType type, string html)
@@ -135,6 +168,7 @@ namespace DocSets.Tests
             public string OpenedNoteSymbol { get; private set; }
             public string OpenedProject { get; private set; }
             public bool MultipleTargets { get; set; }
+            public bool NavigationSucceeds { get; set; } = true;
             public Task<SolutionContext> GetCurrentAsync() => Task.FromResult(Current);
             public Task TrackFromActiveDocumentAsync(DocumentItem item) => Task.CompletedTask;
             public Task TrackAfterOpenAsync(DocumentItem item) => Task.CompletedTask;
@@ -145,7 +179,11 @@ namespace DocSets.Tests
             public void ShowError(string message, string caption = "DocSets") => throw new InvalidOperationException(message);
             public bool TryGetText(out string text) { text = null; return false; }
             public void SetText(string text) { }
-            public Task OpenBookmarkAsync(DocumentItem item) { OpenedCode++; return Task.CompletedTask; }
+            public Task<bool> OpenBookmarkAsync(DocumentItem item)
+            {
+                if (NavigationSucceeds) OpenedCode++;
+                return Task.FromResult(NavigationSucceeds);
+            }
             public Task<bool> OpenSymbolAsync(string symbol, string project) => Task.FromResult(false);
             public Task OpenUrlAsync(string url) => Task.CompletedTask;
             public Task<DocumentItem> CreateBookmarkAsync() => Task.FromResult<DocumentItem>(null);

@@ -514,10 +514,12 @@ internal sealed class MainForm : Form
                 var page = session?.Pages?.FirstOrDefault(x => string.Equals(
                     x.DocSetsNodeId, targetChild.Id, StringComparison.OrdinalIgnoreCase));
                 if (page != null && !string.IsNullOrWhiteSpace(sourceChild.Content) &&
+                    !string.Equals(targetChild.Content, sourceChild.Content, StringComparison.Ordinal) &&
                     string.Equals(page.ContentChecksum, ComputeContentChecksum(targetChild.Content),
                         StringComparison.Ordinal))
                 {
                     targetChild.Content = sourceChild.Content;
+                    targetChild.ModifiedAtUtc = DateTimeOffset.UtcNow;
                     page.ContentChecksum = ComputeContentChecksum(sourceChild.Content);
                 }
                 MergeImportTree(targetChild, sourceChild, session);

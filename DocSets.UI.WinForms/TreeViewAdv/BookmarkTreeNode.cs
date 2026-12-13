@@ -77,16 +77,12 @@ namespace DocSets
         public string Symbol => ResolvedItem?.Type == BookmarkType.Symbol ? ResolvedItem.Symbol ?? string.Empty : string.Empty;
         public string Content => ResolvedItem?.ContentFirstLine ?? string.Empty;
         public string Solution => ResolvedItem?.ModifiedInSolution ?? string.Empty;
-        public string Modified => FormatDate(ResolvedItem?.ModifiedAtUtc);
-        public string Created => FormatDate(ResolvedItem?.CreatedAtUtc);
+        public string Modified => BookmarkDateFields.Format(ResolvedItem?.ModifiedAtUtc);
+        public string Created => BookmarkDateFields.Format(ResolvedItem?.CreatedAtUtc);
+        public string LastOpened => BookmarkDateFields.Format(ResolvedItem?.LastOpenedAtUtc);
         public string Tags => TagTextResolver?.Invoke(ResolvedItem) ?? string.Empty;
         public Image TagImage => TagImageResolver?.Invoke(ResolvedItem);
         public string ColorMarker => ResolvedItem == null || ResolvedItem.Color == BookmarkColor.None ? string.Empty : "■";
-
-        private static string FormatDate(DateTimeOffset? value)
-        {
-            return value.HasValue ? value.Value.ToLocalTime().ToString("g") : string.Empty;
-        }
 
         public void RebuildChildren()
         {

@@ -197,6 +197,12 @@ namespace DocSets
                                 x.Id, style.Id, StringComparison.OrdinalIgnoreCase)))
                             _state.NoteTagStyles.Add(style.Clone());
                     }
+                    var now = DateTimeOffset.UtcNow;
+                    foreach (var item in EnumerateNodes(new[] { root }).Where(IsStoredNode))
+                    {
+                        item.CreatedAtUtc ??= now;
+                        item.ModifiedAtUtc ??= item.CreatedAtUtc;
+                    }
                     Sets.Add(root);
                     if (selectRoot)
                     {
@@ -545,7 +551,8 @@ namespace DocSets
             TreeChanged?.Invoke(this, e);
             if (IsLoaded && !_isApplyingState && e != null
                 && e.PropertyName != nameof(DocumentItem.IsExpanded)
-                && e.PropertyName != nameof(DocumentItem.IsMultiSelected))
+                && e.PropertyName != nameof(DocumentItem.IsMultiSelected)
+                && e.PropertyName != nameof(DocumentItem.LastOpenedAtUtc))
             {
                 if (e.Item?.IsLocalOnly == true)
                 {
@@ -632,7 +639,9 @@ namespace DocSets
 
             if (!_state.Sets.Any(x => x != null && !x.IsLocalOnly))
             {
-                _state.Sets.Add(new DocumentItem { Name = "Default", NodeType = NodeType.Folder, Type = BookmarkType.Empty });
+                var defaultSet = new DocumentItem { Name = "Default", NodeType = NodeType.Folder, Type = BookmarkType.Empty };
+                StampCreated(defaultSet);
+                _state.Sets.Add(defaultSet);
                 _state.ActiveSet = "Default";
             }
 
@@ -790,6 +799,7 @@ namespace DocSets
             _ = ExecuteMutationAsync(nameof(AddSet), () =>
             {
                 var set = new DocumentItem { Name = name, NodeType = NodeType.Folder, Type = BookmarkType.Empty };
+                StampCreated(set);
                 _state.Sets.Add(set);
                 SelectedSet = set;
                 InvalidateCommands();
@@ -833,6 +843,7 @@ namespace DocSets
             _ = ExecuteMutationAsync(nameof(TryRenameSet), () =>
             {
                 set.Name = name;
+                StampModified(set);
                 _state.ActiveSet = name;
                 OnPropertyChanged(nameof(Sets));
                 OnPropertyChanged(nameof(SelectedSet));
@@ -865,7 +876,9 @@ namespace DocSets
             _state.Sets.Remove(set);
             if (!_state.Sets.Any(x => x != null && x.NodeType == NodeType.Folder && !x.IsLocalOnly))
             {
-                _state.Sets.Add(new DocumentItem { Name = "Default", NodeType = NodeType.Folder, Type = BookmarkType.Empty });
+                var defaultSet = new DocumentItem { Name = "Default", NodeType = NodeType.Folder, Type = BookmarkType.Empty };
+                StampCreated(defaultSet);
+                _state.Sets.Add(defaultSet);
             }
 
             SelectedSet = _state.Sets.FirstOrDefault(x => x.NodeType == NodeType.Folder && !x.IsHistoryRoot && !x.IsRecentRoot && !x.IsPinRoot && !x.IsImportsRoot);
@@ -891,6 +904,7 @@ namespace DocSets
                 ContentFormat = NewNoteContentFormat,
                 IsExpanded = true
             };
+            StampCreated(folder);
             if (parent != null && parent.NodeType == NodeType.Folder)
             {
                 parent.Children.Add(folder);
@@ -1001,7 +1015,7 @@ namespace DocSets
                 {
                     targetCollection.Add(item);
                 }
-                if (IsStoredBookmark(item)) StampModified(item, ensureCreated: true);
+                StampModified(item);
             }
 
             if (destinationParent?.NodeType == NodeType.Folder)
@@ -1121,6 +1135,7 @@ namespace DocSets
             }
 
             folder.ContentFormat = NewNoteContentFormat;
+            StampCreated(folder);
 
             if (target != null && !_treeService.ContainsNode(set.Children, target))
             {
@@ -1187,11 +1202,12 @@ namespace DocSets
             if (!IsBookmark(item)) return;
             if (item.IsHistoryItem)
                 _historyService.SuppressNext(item);
-            await _navigation.OpenBookmarkAsync(item);
+            if (!await _navigation.OpenBookmarkAsync(item)) return;
             if (item.Type == BookmarkType.File)
             {
                 await _fileTracking.TrackAfterOpenAsync(item);
             }
+            await MarkNodeOpenedAsync(item);
         }
 
         public async Task SyncWithCurrentPositionAsync(DocumentItem item)
@@ -1243,7 +1259,7 @@ namespace DocSets
                 item.Project = updated.Project;
             }
 
-            StampModified(item, ensureCreated: true);
+            StampModified(item);
 
             SelectedNode = item;
             SetSelectedNodes(new[] { item });
@@ -1290,7 +1306,7 @@ namespace DocSets
             {
                 await _fileTracking.TrackFromActiveDocumentAsync(item);
             }
-            StampModified(item, ensureCreated: true);
+            StampModified(item);
             });
         }
 
@@ -1305,7 +1321,7 @@ namespace DocSets
             _ = ExecuteMutationAsync(nameof(RenameNode), () =>
             {
                 item.Name = name.Trim();
-                if (IsStoredBookmark(item)) StampModified(item, ensureCreated: true);
+                StampModified(item);
                 SelectedNode = item;
             });
         }
@@ -1403,7 +1419,7 @@ namespace DocSets
             {
             var collection = _treeService.FindOwnerCollection(SelectedNode);
             _treeService.Move(collection, SelectedNode, delta);
-            if (IsStoredBookmark(SelectedNode)) StampModified(SelectedNode, ensureCreated: true);
+            StampModified(SelectedNode);
             });
         }
 
@@ -1554,7 +1570,7 @@ namespace DocSets
             foreach (var node in nodes)
             {
                 plan.Collection.Insert(insertIndex++, node);
-                if (IsStoredBookmark(node)) StampModified(node, ensureCreated: true);
+                StampModified(node);
             }
 
             if (target?.NodeType == NodeType.Folder && position == DropPosition.Inside)
@@ -2153,8 +2169,19 @@ namespace DocSets
         public void MarkBookmarkModified(DocumentItem item)
         {
             item = ResolvePin(item);
-            if (!IsStoredBookmark(item)) return;
-            StampModified(item, ensureCreated: true);
+            StampModified(item);
+        }
+
+        public async Task MarkNodeOpenedAsync(DocumentItem item)
+        {
+            item = ResolvePin(item);
+            if (!CanSave || _isApplyingState || _isRestoringUndoState || !IsStoredNode(item) ||
+                !ReferenceEquals(item.Root, _state.Root)) return;
+
+            var now = DateTimeOffset.UtcNow;
+            if (item.LastOpenedAtUtc >= now) return;
+            item.LastOpenedAtUtc = now;
+            await SaveAsync();
         }
 
         /// <summary>
@@ -2197,11 +2224,8 @@ namespace DocSets
             });
         }
 
-        private bool IsStoredBookmark(DocumentItem item)
-        {
-            return item != null && !item.IsLocalOnly && item.NodeType == NodeType.Item &&
-                   (item.Type == BookmarkType.Symbol || item.Type == BookmarkType.File);
-        }
+        private static bool IsStoredNode(DocumentItem item)
+            => item != null && !item.IsLocalOnly && item.Type != BookmarkType.Pin;
 
         private static bool CanModifySet(DocumentItem set)
         {
@@ -2210,12 +2234,12 @@ namespace DocSets
 
         private void StampCreated(DocumentItem item)
         {
-            if (item == null || item.NodeType != NodeType.Item ||
-                (item.Type != BookmarkType.Symbol && item.Type != BookmarkType.File)) return;
+            if (!IsStoredNode(item)) return;
 
             var now = DateTimeOffset.UtcNow;
             item.CreatedAtUtc = now;
             item.ModifiedAtUtc = now;
+            item.LastOpenedAtUtc = null;
             item.ModifiedInSolution = CurrentSolutionName;
         }
 
@@ -2226,12 +2250,10 @@ namespace DocSets
             foreach (var child in item.Children ?? new ObservableCollection<DocumentItem>()) StampCreatedTree(child);
         }
 
-        private void StampModified(DocumentItem item, bool ensureCreated)
+        private void StampModified(DocumentItem item)
         {
-            if (item == null) return;
-            var now = DateTimeOffset.UtcNow;
-            if (ensureCreated && !item.CreatedAtUtc.HasValue) item.CreatedAtUtc = now;
-            item.ModifiedAtUtc = now;
+            if (!IsStoredNode(item)) return;
+            item.ModifiedAtUtc = DateTimeOffset.UtcNow;
             item.ModifiedInSolution = CurrentSolutionName;
         }
 
@@ -2327,12 +2349,11 @@ namespace DocSets
         public async Task<bool> OpenFileLinkAsync(string path, string sourceId = "")
         {
             if (string.IsNullOrWhiteSpace(path)) return false;
-            await _navigation.OpenBookmarkAsync(new DocumentItem
+            return await _navigation.OpenBookmarkAsync(new DocumentItem
             {
                 Type = BookmarkType.File, NodeType = NodeType.Item, SourceId = sourceId ?? "",
                 Path = path, Line = 1, Column = 1
             });
-            return true;
         }
 
         public async Task SetColorAsync(IEnumerable<DocumentItem> items, BookmarkColor color)
@@ -2350,7 +2371,7 @@ namespace DocSets
                 foreach (var target in targets)
                 {
                     target.Color = color;
-                    if (IsStoredBookmark(target)) StampModified(target, ensureCreated: true);
+                    StampModified(target);
                 }
             });
             InvalidateCommands();
@@ -2428,8 +2449,13 @@ namespace DocSets
 
         public Task ToggleTagAsync(string tagId)
         {
-            var targets = SelectedNodes.Select(x => ResolvePin(x) ?? x).Where(x => x != null).Distinct().ToList();
-            return ExecuteMutationAsync("Tags", () => _tagService.Toggle(targets, tagId));
+            if (string.IsNullOrWhiteSpace(tagId)) return Task.CompletedTask;
+            var targets = SelectedNodes.Select(ResolvePin).Where(IsStoredNode).Distinct().ToList();
+            return ExecuteMutationAsync("Tags", () =>
+            {
+                _tagService.Toggle(targets, tagId);
+                foreach (var target in targets) StampModified(target);
+            });
         }
 
         public async Task<TagDefinition> AddTagAsync(string name, string color = "", string icon = "")
@@ -2447,7 +2473,10 @@ namespace DocSets
         {
             return ExecuteMutationAsync("Delete tag", () =>
             {
+                var targets = EnumerateNodes(_state.Sets).Where(item => IsStoredNode(item) &&
+                    item.TagIds.Contains(tagId, StringComparer.OrdinalIgnoreCase)).ToList();
                 _tagService.Delete(_state, tagId);
+                foreach (var target in targets) StampModified(target);
                 OnPropertyChanged(nameof(Tags));
             });
         }
@@ -2561,6 +2590,13 @@ namespace DocSets
             timer.Stop();
             _undoRedoDeserializeMilliseconds += timer.ElapsedMilliseconds;
             if (restoredState == null) return;
+
+            var opened = EnumerateNodes(_state.Sets).Where(item => IsStoredNode(item) && item.LastOpenedAtUtc.HasValue)
+                .ToDictionary(item => item.Id, item => item.LastOpenedAtUtc.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in EnumerateNodes(restoredState.Sets).Where(IsStoredNode))
+                if (opened.TryGetValue(item.Id, out var time) &&
+                    (!item.LastOpenedAtUtc.HasValue || item.LastOpenedAtUtc.Value < time))
+                    item.LastOpenedAtUtc = time;
 
             _isRestoringUndoState = true;
             timer.Restart();

@@ -71,6 +71,7 @@ namespace DocSets.Import
                     Color = item.Color,
                     CreatedAtUtc = item.CreatedAtUtc,
                     ModifiedAtUtc = item.ModifiedAtUtc,
+                    LastOpenedAtUtc = item.LastOpenedAtUtc,
                     TagIds = item.TagIds?.ToList(),
                     EditorState = item.EditorState?.Clone()
                 });

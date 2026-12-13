@@ -125,6 +125,9 @@ namespace DocSets
         [JsonProperty("modifiedAtUtc", NullValueHandling = NullValueHandling.Ignore)]
         public DateTimeOffset? ModifiedAtUtc { get; set; }
 
+        [JsonProperty("lastOpenedAtUtc", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTimeOffset? LastOpenedAtUtc { get; set; }
+
         [JsonProperty("tagIds", NullValueHandling = NullValueHandling.Ignore)]
         public List<string> TagIds { get; set; }
 

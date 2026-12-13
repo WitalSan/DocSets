@@ -200,7 +200,7 @@ namespace DocSets
 
                 _currentDocument.ReplaceState(state);
                 await _documentRepository.SaveAsync(_currentDocument);
-                _lastSavedStateJson = SerializeState(state);
+                _lastSavedStateJson = stateJson;
                 RememberCurrentFileStamp();
             }
             finally

@@ -28,15 +28,15 @@ namespace DocSets
             _pathResolver = pathResolver ?? throw new ArgumentNullException(nameof(pathResolver));
         }
 
-        public async Task OpenBookmarkAsync(DocumentItem item)
+        public async Task<bool> OpenBookmarkAsync(DocumentItem item)
         {
-            if (item == null) return;
+            if (item == null) return false;
 
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
             if (item.Type != BookmarkType.File && await _roslyn.TryOpenBookmarkBySymbolAsync(item))
             {
-                return;
+                return true;
             }
 
             var fullPath = _pathResolver(item);
@@ -49,7 +49,7 @@ namespace DocSets
                     OLEMSGICON.OLEMSGICON_WARNING,
                     OLEMSGBUTTON.OLEMSGBUTTON_OK,
                     OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
-                return;
+                return false;
             }
 
             await _roslyn.OpenFileAtAsync(
@@ -57,6 +57,7 @@ namespace DocSets
                 Math.Max(1, item.Line),
                 Math.Max(1, item.Column));
             await _roslyn.RestoreEditorStateAsync(item, Math.Max(1, item.Line));
+            return true;
         }
 
         public Task<bool> OpenSymbolAsync(string symbol, string project)

@@ -92,6 +92,7 @@ namespace DocSets
         private bool _cancelGroupRename;
         private TreeActivationMode _treeActivationMode = TreeActivationMode.ClassicDoubleClickOpen;
         private readonly List<BookmarkSearchResult> _findResults = new List<BookmarkSearchResult>();
+        private IReadOnlyList<BookmarkSearchResult> _findMatches = Array.Empty<BookmarkSearchResult>();
         private bool _syncingSearchUi;
         private int _findIndex = -1;
         private bool _selectingFromFind;
@@ -753,8 +754,9 @@ namespace DocSets
             yield return new ColumnSpec("line", "Строка", 70);
             yield return new ColumnSpec("symbol", "Символ", 260);
             yield return new ColumnSpec("solution", "Solution", 150, false);
-            yield return new ColumnSpec("modified", "Изменено", 145, false);
-            yield return new ColumnSpec("created", "Создано", 145, false);
+            yield return new ColumnSpec("modified", BookmarkDateFields.ModifiedCaption, 145, false);
+            yield return new ColumnSpec("created", BookmarkDateFields.CreatedCaption, 145, false);
+            yield return new ColumnSpec("lastOpened", BookmarkDateFields.LastOpenedCaption, 165, false);
         }
 
         private void BuildColumns(TreeViewAdv tree, Dictionary<string, TreeColumn> columns)
@@ -1091,8 +1093,9 @@ namespace DocSets
                 case "project": return target?.Project ?? string.Empty;
                 case "symbol": return target?.Symbol ?? string.Empty;
                 case "solution": return target?.ModifiedInSolution ?? string.Empty;
-                case "modified": return target?.ModifiedAtUtc?.ToLocalTime().ToString("g") ?? string.Empty;
-                case "created": return target?.CreatedAtUtc?.ToLocalTime().ToString("g") ?? string.Empty;
+                case "modified": return BookmarkDateFields.Format(target?.ModifiedAtUtc);
+                case "created": return BookmarkDateFields.Format(target?.CreatedAtUtc);
+                case "lastOpened": return BookmarkDateFields.Format(target?.LastOpenedAtUtc);
                 default: return string.Empty;
             }
         }
@@ -1312,6 +1315,12 @@ namespace DocSets
             _popupSearchResults.ResultActivated += (index, result) => { _findIndex = index; SelectFindResult(); UpdateSearchSelection(ensureVisible: false); _searchDropDown.Close(); };
             _popupSearchResults.ShowAllRequested += (_, __) => ShowAllSearchResults();
             _searchPanel.Results.ResultActivated += (index, result) => { _findIndex = index; SelectFindResult(); UpdateSearchSelection(ensureVisible: false); };
+            _searchPanel.Results.ColumnLayoutChanged += (_, __) => SaveLocalState();
+            _searchPanel.Results.SortChanged += (_, __) =>
+            {
+                ApplyFindSorting();
+                SaveLocalState();
+            };
             _searchPanel.PreviousRequested += (_, __) => MoveFindSelection(-1);
             _searchPanel.NextRequested += (_, __) => MoveFindSelection(1);            _searchPanel.SearchChanged += (_, __) =>
             {
@@ -1473,6 +1482,7 @@ namespace DocSets
             tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Solution), ParentColumn = columns["solution"] });
             tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Modified), ParentColumn = columns["modified"] });
             tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.Created), ParentColumn = columns["created"] });
+            tree.NodeControls.Add(new NodeTextBox { DataPropertyName = nameof(BookmarkTreeNode.LastOpened), ParentColumn = columns["lastOpened"] });
         }
         private string GetColumnTextForOverflow(TreeColumn column, TreeNodeAdv node)
         {
@@ -2522,6 +2532,8 @@ namespace DocSets
         private void RestoreLocalState()
         {
             var local = _viewModel.SolutionState;
+            _searchPanel.Results.RestoreColumns(local.SearchColumns, local.SearchSortColumn, local.SearchSortDescending);
+            ApplyFindSorting();
             _showSetsOverview = string.Equals(local.ActiveViewId, "full-tree", StringComparison.OrdinalIgnoreCase);
             if (!_showSetsOverview)
             {
@@ -2630,6 +2642,9 @@ namespace DocSets
             local.ExpandedPropertiesSections = _experimentalPropertiesPanel.ExpandedSections.ToList();
             local.PropertiesContentTab = _experimentalPropertiesPanel.SelectedContentTab;
             local.PropertiesDockLayout = _experimentalPropertiesPanel.CaptureDockLayout();
+            local.SearchColumns = _searchPanel.Results.CaptureColumns();
+            local.SearchSortColumn = _searchPanel.Results.SortColumn;
+            local.SearchSortDescending = _searchPanel.Results.SortDescending;
             local.Views = new Dictionary<string, TreeViewLocalState>(StringComparer.OrdinalIgnoreCase);
             foreach (var pair in _collapsedItemsByView)
             {
@@ -3003,6 +3018,29 @@ namespace DocSets
             if (rootNameChanged)
                 BeginInvoke(new Action(RefreshGroupsStrip));
 
+            if (e.Kind == DocumentTreeChangeKind.PropertyChanged &&
+                (e.PropertyName == nameof(DocumentItem.CreatedAtUtc) ||
+                 e.PropertyName == nameof(DocumentItem.ModifiedAtUtc) ||
+                 e.PropertyName == nameof(DocumentItem.LastOpenedAtUtc)))
+            {
+                _tree.Invalidate();
+                _pinTree?.Invalidate();
+                _propertiesPanel.RefreshDates(e.Item);
+                _experimentalPropertiesPanel.RefreshDates(e.Item);
+                var sortColumn = _searchPanel.Results.SortColumn;
+                if (((sortColumn == "created" && e.PropertyName == nameof(DocumentItem.CreatedAtUtc)) ||
+                     (sortColumn == "modified" && e.PropertyName == nameof(DocumentItem.ModifiedAtUtc)) ||
+                     (sortColumn == "lastOpened" && e.PropertyName == nameof(DocumentItem.LastOpenedAtUtc))) &&
+                    _findMatches.Any(match => ReferenceEquals(match.Item, e.Item)))
+                    ApplyFindSorting();
+                else
+                {
+                    _searchPanel.Results.RefreshItem(e.Item);
+                    _popupSearchResults.RefreshItem(e.Item);
+                }
+                return;
+            }
+
             if (e.Kind != DocumentTreeChangeKind.PropertyChanged)
             {
                 if (rootStructureChanged) RefreshGroupsStrip();
@@ -3140,15 +3178,24 @@ namespace DocSets
 
         private void RunSearch(BookmarkSearchRequest request, bool showPopup)
         {
-            _findResults.Clear();
-            _findResults.AddRange(_bookmarkSearchService.Search(request, _viewModel.Sets, _viewModel.SelectedSet));
-            _findIndex = _findResults.Count == 0 ? -1 : 0;
-            UpdateSearchViews();
+            _findMatches = _bookmarkSearchService.Search(request, _viewModel.Sets, _viewModel.SelectedSet);
+            _findIndex = -1;
+            ApplyFindSorting();
 
             if (showPopup && !string.IsNullOrWhiteSpace(request.Query))
                 ShowSearchPopup();
             else if (string.IsNullOrWhiteSpace(request.Query))
                 _searchDropDown.Close();
+        }
+
+        private void ApplyFindSorting()
+        {
+            var selected = _findIndex >= 0 && _findIndex < _findResults.Count ? _findResults[_findIndex] : null;
+            _findResults.Clear();
+            _findResults.AddRange(_searchPanel.Results.OrderResults(_findMatches));
+            _findIndex = selected == null ? -1 : _findResults.IndexOf(selected);
+            if (_findIndex < 0 && _findResults.Count > 0) _findIndex = 0;
+            UpdateSearchViews();
         }
 
         private void ShowSearchPopup(bool focusResults = false)
@@ -3228,6 +3275,7 @@ namespace DocSets
         }
         private void ClearFindResults()
         {
+            _findMatches = Array.Empty<BookmarkSearchResult>();
             _findResults.Clear();
             _findIndex = -1;
             UpdateSearchViews();

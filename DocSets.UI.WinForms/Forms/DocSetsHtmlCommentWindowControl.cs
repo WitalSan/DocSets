@@ -332,7 +332,7 @@ namespace DocSets
             // Undo/Redo восстанавливает всё дерево новыми экземплярами DocumentItem.
             // Отдельный редактор обязан отбросить старую ссылку и подключиться к
             // текущему экземпляру выбранной закладки.
-            _ = SwitchItemAsync(source?.CurrentCommentItem);
+            _ = SwitchItemAsync(source?.CurrentCommentItem, recordOpen: false);
         }
 
         private async Task ReloadCurrentItemAsync()
@@ -359,7 +359,7 @@ namespace DocSets
             finally { switching = false; }
         }
 
-        private async Task SwitchItemAsync(DocumentItem selectedItem)
+        private async Task SwitchItemAsync(DocumentItem selectedItem, bool recordOpen = true)
         {
             await switchGate.WaitAsync();
             try
@@ -376,8 +376,28 @@ namespace DocSets
                 await CaptureCurrentEditingSessionAsync();
                 item = selectedItem;
                 await ReloadCurrentItemAsync();
+                if (recordOpen) await RecordVisibleNoteOpenAsync();
             }
             finally { switchGate.Release(); }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            _ = RecordVisibleNoteOpenAsync();
+        }
+
+        private async Task RecordVisibleNoteOpenAsync()
+        {
+            if (!Visible || IsDisposed || item == null || viewModel == null) return;
+            try
+            {
+                await viewModel.MarkNodeOpenedAsync(item);
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Заметки", "Не удалось записать время открытия заметки.", exception);
+            }
         }
 
         private async Task CaptureCurrentEditingSessionAsync()
