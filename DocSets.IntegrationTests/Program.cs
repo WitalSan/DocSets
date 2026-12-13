@@ -27,6 +27,9 @@ namespace DocSets.Tests
                 if (filter == "all" || filter == "drop")
                     new ExternalSymbolDropIntegrationTests()
                         .ExternalDropPipelineInsertsJoditHtmlLink();
+                if (filter == "all" || filter == "links")
+                    new ExternalSymbolDropIntegrationTests()
+                        .NoteLinksOpenNotesAndAnchors();
                 if (filter == "onenote")
                 {
                     var notebookPath = args.Length > 1 ? args[1] :

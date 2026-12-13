@@ -532,12 +532,11 @@ namespace DocSets
                     var anchor = fragmentIndex < 0
                         ? string.Empty
                         : bookmarkTarget.Substring(fragmentIndex + 1);
-                    if (await viewModel.OpenBookmarkByIdAsync(bookmarkId))
+                    var targetNote = viewModel.SelectNoteById(bookmarkId);
+                    if (targetNote != null)
                     {
                         source?.NavigateToSelectedItem();
-                        await SwitchItemAsync(source?.CurrentCommentItem);
-                        if (!string.IsNullOrWhiteSpace(anchor))
-                            await editor.ScrollToAnchorAsync(anchor);
+                        await NavigateToAnchorAsync(targetNote, anchor);
                     }
                     break;
                 case DocumentLinkKind.Url:

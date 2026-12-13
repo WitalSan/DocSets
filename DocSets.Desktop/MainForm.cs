@@ -469,8 +469,8 @@ internal sealed class MainForm : Form
 
     private async Task OpenImportedEntryAsync(OneNoteImportReportEntry entry)
     {
-        if (string.IsNullOrWhiteSpace(entry?.DocSetsNodeId) ||
-            !await _viewModel.OpenBookmarkByIdAsync(entry.DocSetsNodeId))
+        var target = _viewModel.SelectNoteById(entry?.DocSetsNodeId);
+        if (target == null)
         {
             MessageBox.Show(this, "Связанный объект DocSets не найден.",
                 "Отчёт импорта OneNote", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -481,8 +481,7 @@ internal sealed class MainForm : Form
         var note = _composition.GetPanel(DocSetsPanelIds.Note)?.Controls
             .OfType<DocSetsHtmlCommentWindowControl>().FirstOrDefault();
         if (note != null)
-            await note.NavigateToAnchorAsync(_composition.Owner.CurrentCommentItem,
-                entry.DocSetsAnchorId);
+            await note.NavigateToAnchorAsync(target, entry.DocSetsAnchorId);
     }
 
     private DocumentItem FindNode(string id)
@@ -649,24 +648,7 @@ internal sealed class MainForm : Form
                         Result = importedResult,
                         ReportPath = reportPath,
                         ProfilePath = profilePath,
-                        OpenDocSets = async entry =>
-                        {
-                            if (string.IsNullOrWhiteSpace(entry?.DocSetsNodeId) ||
-                                !await _viewModel.OpenBookmarkByIdAsync(entry.DocSetsNodeId))
-                            {
-                                MessageBox.Show(this, "Связанный объект DocSets не найден.",
-                                    "Отчёт импорта OneNote", MessageBoxButtons.OK,
-                                    MessageBoxIcon.Information);
-                                return;
-                            }
-                            _composition.Owner.NavigateToSelectedItem();
-                            ShowPanel(DocSetsPanelIds.Note);
-                            var note = _composition.GetPanel(DocSetsPanelIds.Note)?.Controls
-                                .OfType<DocSetsHtmlCommentWindowControl>().FirstOrDefault();
-                            if (note != null)
-                                await note.NavigateToAnchorAsync(_composition.Owner.CurrentCommentItem,
-                                    entry.DocSetsAnchorId);
-                        }
+                        OpenDocSets = OpenImportedEntryAsync
                     };
                 });
             if (result.Cancelled || result.Root == null)

@@ -2307,29 +2307,19 @@ namespace DocSets
             return new DocumentLink { Target = relativePath, SourceId = sourceId };
         }
 
-        public async Task<bool> OpenBookmarkByIdAsync(string id)
+        public DocumentItem SelectNoteById(string id)
         {
-            if (string.IsNullOrWhiteSpace(id)) return false;
-            var target = _treeService.Flatten(_state.Root.Children, includeCollapsed: true)
-                .FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
-            if (target == null) return false;
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            var target = ResolvePin(FindNodeById(_state.Sets, id));
+            if (target == null) return null;
 
-            if (target.Type == BookmarkType.Empty)
-            {
-                for (var parent = target.Parent; parent != null; parent = parent.Parent)
-                    parent.IsExpanded = true;
-                var set = target;
-                while (set.Parent != null && set.Parent.Parent != null) set = set.Parent;
-                if (set.NodeType == NodeType.Folder) SelectedSet = set;
-                SelectedNode = target;
-                SetSelectedNodes(new[] { target });
-                OnPropertyChanged(nameof(CurrentNodes));
-                InvalidateCommands();
-                return true;
-            }
-
-            await OpenBookmarkAsync(target);
-            return true;
+            for (var parent = target.Parent; parent != null; parent = parent.Parent)
+                parent.IsExpanded = true;
+            var set = GetSetContainingNode(target) ?? target;
+            if (set.NodeType == NodeType.Folder) SelectedSet = set;
+            SetSelectedNodes(new[] { target });
+            OnPropertyChanged(nameof(CurrentNodes));
+            return target;
         }
 
         public async Task<bool> OpenFileLinkAsync(string path, string sourceId = "")

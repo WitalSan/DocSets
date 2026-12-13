@@ -13,6 +13,13 @@ namespace DocSets.Tests
     {
         [TestMethod]
         public void ExternalDropPipelineInsertsJoditHtmlLink()
+            => RunOnStaAsync(TestExternalDropAsync);
+
+        [TestMethod]
+        public void NoteLinksOpenNotesAndAnchors()
+            => RunOnStaAsync(NoteLinkNavigationIntegrationTests.RunAsync);
+
+        private static void RunOnStaAsync(Func<string, Task> test)
         {
             Exception failure = null;
             var thread = new Thread(() =>
@@ -20,7 +27,7 @@ namespace DocSets.Tests
                 try
                 {
                     SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-                    var task = RunAsync();
+                    var task = RunAsync(test);
                     while (!task.IsCompleted)
                     {
                         Application.DoEvents();
@@ -37,19 +44,24 @@ namespace DocSets.Tests
             if (failure != null) throw new Exception("Ошибка общего DragDrop-конвейера.", failure);
         }
 
-        private static async Task RunAsync()
+        private static async Task RunAsync(Func<string, Task> test)
         {
             var root = Path.Combine(Path.GetTempPath(), "DocSets.ExternalDropTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
-                TestLinkDialog();
-                await TestJoditAsync(root);
+                await test(root);
             }
             finally
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        private static async Task TestExternalDropAsync(string root)
+        {
+            TestLinkDialog();
+            await TestJoditAsync(root);
         }
 
         private static void TestLinkDialog()
