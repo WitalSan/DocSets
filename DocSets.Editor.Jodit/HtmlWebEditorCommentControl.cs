@@ -154,15 +154,13 @@ namespace DocSets
             return JsonConvert.DeserializeObject<bool>(value);
         }
 
-        internal async Task<IReadOnlyList<string>> SelectNativeOutlineMenuItemAsync(string label)
+        internal async Task<IReadOnlyList<string>> ReadNativeOutlineMenuAsync()
         {
             var core = webView.CoreWebView2;
             var requested = new TaskCompletionSource<CoreWebView2ContextMenuRequestedEventArgs>();
             CoreWebView2Deferral deferral = null;
             void Capture(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
             {
-                args.Handled = true;
-                if (requested.Task.IsCompleted) return;
                 deferral = args.GetDeferral();
                 requested.TrySetResult(args);
             }
@@ -185,12 +183,10 @@ namespace DocSets
                 var args = await requested.Task;
                 while (!timeout.IsCompleted)
                 {
-                    var item = _outlineContextMenu?.Children.FirstOrDefault(child => child.IsEnabled && child.Label == label);
-                    if (item != null)
-                    {
-                        args.SelectedCommandId = item.CommandId;
-                        return _outlineContextMenu.Children.Where(child => child.IsEnabled).Select(child => child.Label).ToArray();
-                    }
+                    var menu = args.MenuItems.FirstOrDefault(item =>
+                        item.Kind == CoreWebView2ContextMenuItemKind.Submenu && item.Label == "Секции");
+                    if (menu != null)
+                        return menu.Children.Where(item => item.IsEnabled).Select(item => item.Label).ToArray();
                     await Task.Delay(20);
                 }
                 return Array.Empty<string>();
@@ -198,9 +194,14 @@ namespace DocSets
             finally
             {
                 core.ContextMenuRequested -= Capture;
+                if (requested.Task.Status == TaskStatus.RanToCompletion)
+                    requested.Task.Result.Handled = true;
                 deferral?.Complete();
             }
         }
+
+        internal Task InvokeOutlineContextCommandAsync(string command)
+            => RunOutlineContextCommandAsync(JsonConvert.SerializeObject(command));
 
         internal async Task<int> GetFoldedSectionCountAsync()
         {

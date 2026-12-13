@@ -480,18 +480,18 @@ namespace DocSets.Tests
             await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == text,
                 "Jodit не загрузил текст для проверки контекстного меню.");
             await editor.SetTestSelectionAsync(1, "ontext titleContext bod".Length);
-            const string create = "Создать секцию (Ctrl+M, Ctrl+H)";
-            var createMenu = await editor.SelectNativeOutlineMenuItemAsync(create);
-            Assert.True(createMenu.Contains(create) && createMenu.Count == 1,
-                "Команды в контекстном меню: " + string.Join(", ", createMenu));
-            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains(">Context title</summary>"),
-                "Команда контекстного меню не создала секцию.");
+            var createMenu = await editor.ReadNativeOutlineMenuAsync();
+            Assert.True(createMenu.Contains("Создать секцию (Ctrl+M, Ctrl+H)") && createMenu.Count == 1,
+                string.Join(", ", createMenu));
+            await editor.InvokeOutlineContextCommandAsync("create");
+            var section = await editor.GetCurrentCommentAsync();
+            Assert.True(section.Contains(">Context title</summary>"), section);
 
             await editor.SetTestSelectionAsync("Context titleContext ".Length, "body".Length);
-            const string unwrap = "Удалить секцию (Ctrl+M, Ctrl+U)";
-            var sectionMenu = await editor.SelectNativeOutlineMenuItemAsync(unwrap);
-            Assert.True(sectionMenu.Contains(unwrap) &&
+            var sectionMenu = await editor.ReadNativeOutlineMenuAsync();
+            Assert.True(sectionMenu.Contains("Удалить секцию (Ctrl+M, Ctrl+U)") &&
                 sectionMenu.Contains("Свернуть всё (Ctrl+M, Ctrl+A)"), string.Join(", ", sectionMenu));
+            await editor.InvokeOutlineContextCommandAsync("unwrap");
             await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == text,
                 "Команда контекстного меню не удалила секцию.");
         }

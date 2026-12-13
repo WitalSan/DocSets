@@ -158,6 +158,8 @@ namespace DocSets.Tests
                 };
                 var result = await editor.SimulateExternalTextDropAsync("Display");
                 AssertDropAccepted(result, "Jodit");
+                Assert.True(result.PreviewMoved, "Каретка вставки не переместилась за указателем.");
+                Assert.True(result.PreviewCleared, "Каретка вставки осталась после выхода или Drop.");
                 await WaitUntilAsync(() => received, "Jodit не передал Drop в общий C#-конвейер.");
                 await Task.Delay(300);
                 var html = await editor.GetCurrentCommentAsync();
