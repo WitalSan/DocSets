@@ -2322,6 +2322,8 @@ namespace DocSets
             return target;
         }
 
+        public INoteCodeNavigationService NoteCodeNavigation => _navigation as INoteCodeNavigationService;
+
         public async Task<bool> OpenFileLinkAsync(string path, string sourceId = "")
         {
             if (string.IsNullOrWhiteSpace(path)) return false;

@@ -318,6 +318,99 @@
   const fromEditorHtml = value => transformHtml(value, false);
   const currentHtml = () => editor ? fromEditorHtml(editor.value || '') : '';
 
+  let noteCodeEnabled = false;
+  let noteCodeActive = false;
+  let noteCodeRequest = 0;
+  let noteCodeRanges = [];
+
+  function clearNoteCode() {
+    noteCodeActive = false;
+    noteCodeRequest++;
+    noteCodeRanges = [];
+    window.CSS?.highlights?.delete('docsets-note-code');
+  }
+
+  function startNoteCodeLookup(editable) {
+    if (!noteCodeEnabled || noteCodeActive) return;
+    noteCodeActive = true;
+    const request = ++noteCodeRequest;
+    const names = new Set();
+    let runs = [];
+    let text = '';
+    function scanLine() {
+      const identifiers = /[\p{L}_][\p{L}\p{M}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*/gu;
+      let match;
+      let runIndex = 0;
+      while (noteCodeRanges.length < 500 && (match = identifiers.exec(text))) {
+        let end = identifiers.lastIndex;
+        if (text[end] === '<') end = noteCodeSuffixEnd(text, end, '<', '>');
+        if (end < 0) break;
+        if (text[end] === '(') end = noteCodeSuffixEnd(text, end, '(', ')');
+        if (end < 0) break;
+        identifiers.lastIndex = end;
+        const name = text.slice(match.index, end);
+        if (names.size >= 96 && !names.has(name)) continue;
+        while (runs[runIndex].end <= match.index) runIndex++;
+        const first = runs[runIndex];
+        while (runs[runIndex].end < end) runIndex++;
+        const last = runs[runIndex];
+        const range = document.createRange();
+        range.setStart(first.node, match.index - first.start);
+        range.setEnd(last.node, end - last.start);
+        names.add(name);
+        noteCodeRanges.push({ name, range });
+      }
+      runs = [];
+      text = '';
+    }
+
+    function visit(parent) {
+      for (const node of parent.childNodes) {
+        if (noteCodeRanges.length >= 500) break;
+        if (node.nodeType === Node.TEXT_NODE && node.length) {
+          const start = text.length;
+          text += node.data;
+          runs.push({ node, start, end: text.length });
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.matches('a, br, [contenteditable="false"], script, style')) {
+            scanLine();
+            continue;
+          }
+          const block = lineBlock.test(node.nodeName);
+          if (block) scanLine();
+          visit(node);
+          if (block) scanLine();
+        }
+      }
+    }
+    visit(editable);
+    scanLine();
+    if (names.size) send({ type: 'noteCodeNames', request, names: Array.from(names) });
+  }
+
+  function noteCodeSuffixEnd(text, start, open, close) {
+    let depth = 1;
+    for (let index = start + 1; index < text.length; index++) {
+      const character = text[index];
+      if (character === open) depth++;
+      else if (character === close && --depth === 0) return index + 1;
+      else if (character === '\n' || character === '\r' || character === ';') return -1;
+    }
+    return -1;
+  }
+
+  window.docsetsSetNoteCodeNavigation = enabled => {
+    noteCodeEnabled = !!enabled;
+    if (!noteCodeEnabled) clearNoteCode();
+  };
+
+  window.docsetsHighlightNoteCode = (request, names) => {
+    if (!noteCodeActive || request !== noteCodeRequest || !window.CSS?.highlights || !window.Highlight) return;
+    const matches = new Set(names || []);
+    const ranges = noteCodeRanges.filter(item => matches.has(item.name)).map(item => item.range);
+    CSS.highlights.set('docsets-note-code', new Highlight(...ranges));
+  };
+
   function requestMetafilePreview(item) {
     if (!item) return;
     const image = item.querySelector(':scope > img');
@@ -1208,6 +1301,28 @@
     const status = document.querySelector('#status');
     if (status) status.remove();
     const editable = editor.editor;
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Control' && editable.contains(event.target))
+        startNoteCodeLookup(editable);
+    }, true);
+    document.addEventListener('keyup', event => {
+      if (event.key === 'Control') clearNoteCode();
+    }, true);
+    window.addEventListener('blur', clearNoteCode);
+    editable.addEventListener('click', event => {
+      if (!event.ctrlKey || event.button !== 0) return;
+      const excluded = event.target.closest('a, [contenteditable="false"]');
+      if (excluded && excluded !== editable && editable.contains(excluded)) return;
+      if (!noteCodeActive) startNoteCodeLookup(editable);
+      const match = noteCodeRanges.find(entry => Array.from(entry.range.getClientRects()).some(rect =>
+        event.clientX >= rect.left && event.clientX < rect.right &&
+        event.clientY >= rect.top && event.clientY < rect.bottom));
+      if (!match) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      clearNoteCode();
+      send({ type: 'noteCodeClick', name: match.name });
+    }, true);
     editable.tabIndex = 0;
     noteTagButton = editor.container.querySelector(
       '.jodit-toolbar-button_noteTags button, .jodit-toolbar-button_notetags button');
@@ -1513,6 +1628,7 @@
 
   window.docsetsSetHtml = html => {
     if (!editor) return false;
+    clearNoteCode();
     lastPastedPlainText = null;
     suppressChanges = true;
     try {
@@ -2005,6 +2121,32 @@
       bubbles: true, cancelable: true, key: undo ? 'z' : backspace ? 'Backspace' : 'Tab',
       ctrlKey: !!undo, shiftKey: !!reverse
     }));
+  };
+
+  window.docsetsTestNoteCodeKey = pressed => {
+    editor.editor.focus();
+    return editor.editor.dispatchEvent(new KeyboardEvent(pressed ? 'keydown' : 'keyup', {
+      bubbles: true, key: 'Control', ctrlKey: !!pressed
+    }));
+  };
+
+  window.docsetsTestNoteCodeState = () => ({
+    enabled: noteCodeEnabled, active: noteCodeActive,
+    names: noteCodeRanges.map(item => item.name),
+    highlightSupported: !!(window.Highlight && CSS.highlights),
+    editorBounds: editor.editor.getBoundingClientRect(),
+    viewport: [window.innerWidth, window.innerHeight]
+  });
+
+  window.docsetsTestNoteCodeClick = name => {
+    const entry = noteCodeRanges.find(candidate => candidate.name === name);
+    if (!entry) return false;
+    const rect = entry.range.getBoundingClientRect();
+    const accepted = !entry.range.startContainer.parentElement.dispatchEvent(new MouseEvent('click', {
+      bubbles: true, cancelable: true, ctrlKey: true,
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2
+    }));
+    return { accepted, rect, state: window.docsetsTestNoteCodeState() };
   };
 
   window.docsetsTestAttachment = (name, base64, drop) => {

@@ -1,7 +1,9 @@
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace DocSets
@@ -9,7 +11,8 @@ namespace DocSets
     /// <summary>
     /// Переход к файлам и символам средствами Visual Studio и Roslyn.
     /// </summary>
-    internal sealed class VisualStudioNavigationService : INavigationService, ISymbolFileResolver
+    internal sealed class VisualStudioNavigationService : INavigationService, ISymbolFileResolver,
+        INoteCodeNavigationService
     {
         private readonly AsyncPackage _package;
         private readonly RoslynBookmarkResolver _roslyn;
@@ -72,6 +75,27 @@ namespace DocSets
             if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
                 VsShellUtilities.OpenSystemBrowser(uri.AbsoluteUri);
             return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<string>> FindNoteCodeNamesAsync(IReadOnlyList<string> names)
+            => _roslyn.FindNoteCodeNamesAsync(names);
+
+        public Task<IReadOnlyList<NoteCodeTarget>> FindNoteCodeTargetsAsync(
+            string name, string preferredProject)
+            => _roslyn.FindNoteCodeTargetsAsync(name, preferredProject);
+
+        public async Task<bool> OpenNoteCodeTargetAsync(string name, NoteCodeTarget target)
+        {
+            var fresh = await _roslyn.FindNoteCodeTargetsAsync(name, target.Project);
+            var matches = fresh.Where(item => item.ProjectId == target.ProjectId &&
+                item.DeclarationId == target.DeclarationId).ToArray();
+            var inFile = matches.Where(item =>
+                string.Equals(item.Path, target.Path, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var current = inFile.Length == 1 ? inFile[0] : matches.Length == 1 ? matches[0] :
+                inFile.FirstOrDefault(item => item.Line == target.Line && item.Column == target.Column);
+            if (current == null) return false;
+            await _roslyn.OpenFileAtAsync(current.Path, current.Line, current.Column);
+            return true;
         }
     }
 }

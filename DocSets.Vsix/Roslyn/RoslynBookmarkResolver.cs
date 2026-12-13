@@ -1,6 +1,8 @@
 ﻿using EnvDTE;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.LanguageServices;
@@ -29,6 +31,9 @@ namespace DocSets
             miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes);
 
         private static readonly SymbolDisplayFormat LegacyStoredSymbolFormat = SymbolDisplayFormat.FullyQualifiedFormat;
+        private static readonly SymbolDisplayFormat NoteSymbolFormat = new SymbolDisplayFormat(
+            typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+            memberOptions: SymbolDisplayMemberOptions.IncludeContainingType);
 
         private static readonly SymbolDisplayFormat BookmarkNameFormat = new SymbolDisplayFormat(
             typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypes,
@@ -494,6 +499,140 @@ namespace DocSets
             }
 
             return null;
+        }
+
+        internal async Task<IReadOnlyList<string>> FindNoteCodeNamesAsync(IReadOnlyList<string> names)
+        {
+            var byShortName = names.Where(name => !string.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.Ordinal).Take(96).Select(ParseNoteCodeQuery)
+                .Where(query => query != null).ToLookup(query => query.ShortName, StringComparer.Ordinal);
+            if (byShortName.Count == 0) return Array.Empty<string>();
+            var solution = (await GetWorkspaceAsync())?.CurrentSolution;
+            if (solution == null) return Array.Empty<string>();
+            var matches = new HashSet<string>(StringComparer.Ordinal);
+            var symbols = await SymbolFinder.FindSourceDeclarationsAsync(solution, byShortName.Contains,
+                SymbolFilter.TypeAndMember, package.DisposalToken);
+            foreach (var symbol in symbols)
+            {
+                if (!symbol.Locations.Any(location => location.IsInSource)) continue;
+                foreach (var query in byShortName[symbol.Name])
+                    if (MatchesNoteName(symbol, query)) matches.Add(query.Text);
+            }
+            return matches.ToArray();
+        }
+
+        internal async Task<IReadOnlyList<NoteCodeTarget>> FindNoteCodeTargetsAsync(string name, string preferredProject)
+        {
+            var query = ParseNoteCodeQuery(name);
+            if (query == null) return Array.Empty<NoteCodeTarget>();
+            var solution = (await GetWorkspaceAsync())?.CurrentSolution;
+            if (solution == null) return Array.Empty<NoteCodeTarget>();
+            var symbols = await SymbolFinder.FindSourceDeclarationsAsync(solution, query.ShortName,
+                false, SymbolFilter.TypeAndMember, package.DisposalToken);
+            var candidates = new List<NoteCodeTarget>();
+            foreach (var symbol in symbols.Where(symbol => MatchesNoteName(symbol, query)))
+            {
+                var display = symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                foreach (var location in symbol.Locations.Where(location => location.IsInSource))
+                {
+                    var document = solution.GetDocument(location.SourceTree);
+                    var path = document?.FilePath;
+                    if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+                    var position = location.GetLineSpan().StartLinePosition;
+                    candidates.Add(new NoteCodeTarget
+                    {
+                        ProjectId = document.Project.Id.Id.ToString(), Project = document.Project.Name,
+                        Symbol = display, DeclarationId = symbol.GetDocumentationCommentId() ?? display, Path = path,
+                        Line = position.Line + 1, Column = position.Character + 1
+                    });
+                }
+            }
+            return candidates.GroupBy(item => new { item.ProjectId, item.Path, item.Line, item.Column })
+                .Select(group => group.First())
+                .OrderByDescending(item => string.Equals(item.Project, preferredProject, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(item => item.Project).ThenBy(item => item.Path).ThenBy(item => item.Line).ThenBy(item => item.Column)
+                .ToArray();
+        }
+
+        private sealed class NoteCodeQuery
+        {
+            public string Text { get; set; }
+            public string Name { get; set; }
+            public string ShortName => Name.Substring(Name.LastIndexOf('.') + 1);
+            public int? Arity { get; set; }
+            public string[] ParameterTypes { get; set; }
+        }
+
+        private static NoteCodeQuery ParseNoteCodeQuery(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            var value = text.Trim();
+            var parameterStart = value.IndexOf('(');
+            var name = parameterStart < 0 ? value : value.Substring(0, parameterStart);
+            var syntax = SyntaxFactory.ParseName(name);
+            if (syntax.ContainsDiagnostics) return null;
+            var member = syntax is QualifiedNameSyntax qualified ? qualified.Right : syntax;
+            var generic = member as GenericNameSyntax;
+            var query = new NoteCodeQuery
+            {
+                Text = text,
+                Name = generic == null ? name : name.Substring(0, name.IndexOf('<')),
+                Arity = generic?.Arity
+            };
+            if (parameterStart < 0) return query;
+            if (!value.EndsWith(")", StringComparison.Ordinal)) return null;
+            var parameters = value.Substring(parameterStart + 1, value.Length - parameterStart - 2);
+            query.ParameterTypes = ParseNoteParameterTypes(parameters);
+            return query.ParameterTypes == null ? null : query;
+        }
+
+        private static string[] ParseNoteParameterTypes(string parameters)
+        {
+            if (string.IsNullOrWhiteSpace(parameters)) return Array.Empty<string>();
+            var types = new List<string>();
+            var start = 0;
+            var depth = 0;
+            for (var index = 0; index <= parameters.Length; index++)
+            {
+                var character = index < parameters.Length ? parameters[index] : ',';
+                if (character == '<' || character == '(' || character == '[') depth++;
+                if (character == '>' || character == ')' || character == ']') depth--;
+                if (character != ',' || depth != 0) continue;
+                var type = parameters.Substring(start, index - start).Trim();
+                if (string.IsNullOrEmpty(type) || SyntaxFactory.ParseTypeName(type).ContainsDiagnostics) return null;
+                types.Add(CompactTypeName(type));
+                start = index + 1;
+            }
+            return depth == 0 ? types.ToArray() : null;
+        }
+
+        private static string CompactTypeName(string value)
+            => Regex.Replace(value, @"\s+", "").Replace("global::", "");
+
+        private static bool MatchesNoteName(ISymbol symbol, NoteCodeQuery query)
+        {
+            if (symbol.Name != query.Name)
+            {
+                var qualified = symbol.ToDisplayString(NoteSymbolFormat);
+                if (qualified != query.Name && !qualified.EndsWith("." + query.Name, StringComparison.Ordinal))
+                    return false;
+            }
+
+            var method = symbol as IMethodSymbol;
+            if (query.Arity.HasValue &&
+                query.Arity != (method?.Arity ?? (symbol as INamedTypeSymbol)?.Arity)) return false;
+            var parameters = query.ParameterTypes;
+            if (parameters == null) return true;
+            if (method == null || method.Parameters.Length != parameters.Length) return false;
+            for (var index = 0; index < parameters.Length; index++)
+            {
+                var type = method.Parameters[index].Type;
+                var shortType = CompactTypeName(type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat));
+                var fullType = CompactTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat
+                    .WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None)));
+                if (parameters[index] != shortType && parameters[index] != fullType) return false;
+            }
+            return true;
         }
 
         public async Task OpenFileAtAsync(string fullPath, int line, int column)

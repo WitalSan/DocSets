@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -24,7 +25,10 @@ namespace DocSets.Tests
             var symbolNote = CreateNote("symbol-note", BookmarkType.Symbol,
                 "<p>Заметка символа</p><p><a href=\"bookmark:file-note#section\">К фрагменту</a></p>");
             var fileNote = CreateNote("file-note", BookmarkType.File,
-                "<p>Заметка файла</p><p><span id=\"section\">Целевой фрагмент</span></p>");
+                "<p>Заметка файла</p><p><span id=\"section\">Целевой фрагмент</span></p>" +
+                "<p><strong>Sample</strong>.<em>Run</em></p>" +
+                "<p><strong>Sample</strong>.Run&lt;T&gt;</p><p>Sample.<b>Run</b>(int);</p>" +
+                "<p><b>Sample</b>.Missing</p>");
             sourceGroup.Children.Add(source);
             separateGroup.Children.Add(symbolNote);
             separateGroup.Children.Add(fileNote);
@@ -51,6 +55,49 @@ namespace DocSets.Tests
                 Assert.Equal(0, host.OpenedCode);
                 Assert.True(model.SelectNoteById("missing-note") == null);
                 Assert.True(ReferenceEquals(model.SelectedNode, fileNote));
+
+                await editor.SimulateNoteCodeKeyAsync(true);
+                try { await WaitAsync(async () => await editor.GetNoteCodeHighlightCountAsync() == 3); }
+                catch (TimeoutException exception)
+                {
+                    throw new InvalidOperationException(await editor.GetNoteCodeTestStateAsync(), exception);
+                }
+                await editor.SimulateNoteCodeKeyAsync(false);
+                Assert.Equal(0, await editor.GetNoteCodeHighlightCountAsync());
+                await editor.SimulateNoteCodeKeyAsync(true);
+                await WaitAsync(async () => await editor.GetNoteCodeHighlightCountAsync() == 3);
+                var click = await editor.SimulateNoteCodeClickAsync("Sample.Run");
+                try { await WaitAsync(() => Task.FromResult(host.OpenedNoteSymbol == "Sample.Run")); }
+                catch (TimeoutException exception) { throw new InvalidOperationException(click, exception); }
+
+                await editor.SimulateNoteCodeKeyAsync(true);
+                await WaitAsync(async () => await editor.GetNoteCodeHighlightCountAsync() == 3);
+                await editor.SimulateNoteCodeClickAsync("Sample.Run<T>");
+                await WaitAsync(() => Task.FromResult(host.OpenedNoteSymbol == "Sample.Run<T>"));
+
+                host.MultipleTargets = true;
+                await editor.SimulateNoteCodeKeyAsync(true);
+                await WaitAsync(async () => await editor.GetNoteCodeHighlightCountAsync() == 3);
+                var firstWasSelected = false;
+                using (var choose = new System.Windows.Forms.Timer { Interval = 50 })
+                {
+                    choose.Tick += (_, __) =>
+                    {
+                        var chooser = Application.OpenForms.Cast<Form>()
+                            .FirstOrDefault(open => open.Text == "Выбор объявления");
+                        if (chooser == null) return;
+                        var list = chooser.Controls.OfType<ListView>().Single();
+                        firstWasSelected = list.Items[0].Selected;
+                        list.Items[0].Selected = false;
+                        list.Items[1].Selected = true;
+                        choose.Stop();
+                        chooser.AcceptButton.PerformClick();
+                    };
+                    choose.Start();
+                    await editor.SimulateNoteCodeClickAsync("Sample.Run(int)");
+                    await WaitAsync(() => Task.FromResult(host.OpenedProject == "Second"));
+                }
+                Assert.True(firstWasSelected);
             }
         }
 
@@ -80,11 +127,14 @@ namespace DocSets.Tests
         }
 
         private sealed class TestHost : ISolutionContextService, IEditorTrackingService, IUserDialogService,
-            IClipboardService, INavigationService, IActiveDocumentService, IPreviewService
+            IClipboardService, INavigationService, IActiveDocumentService, IPreviewService, INoteCodeNavigationService
         {
             public TestHost(SolutionContext context) => Current = context;
             public SolutionContext Current { get; }
             public int OpenedCode { get; private set; }
+            public string OpenedNoteSymbol { get; private set; }
+            public string OpenedProject { get; private set; }
+            public bool MultipleTargets { get; set; }
             public Task<SolutionContext> GetCurrentAsync() => Task.FromResult(Current);
             public Task TrackFromActiveDocumentAsync(DocumentItem item) => Task.CompletedTask;
             public Task TrackAfterOpenAsync(DocumentItem item) => Task.CompletedTask;
@@ -105,6 +155,20 @@ namespace DocSets.Tests
                 => Task.FromResult<ActiveSymbolReference>(null);
             public Task<string> GetPreviewAsync(DocumentItem item, CancellationToken cancellationToken)
                 => Task.FromResult(string.Empty);
+            public Task<IReadOnlyList<string>> FindNoteCodeNamesAsync(IReadOnlyList<string> names)
+                => Task.FromResult<IReadOnlyList<string>>(new[] { "Sample", "Sample.Run", "Sample.Run<T>",
+                    "Sample.Run(int)" }.Where(names.Contains).ToArray());
+            public Task<IReadOnlyList<NoteCodeTarget>> FindNoteCodeTargetsAsync(string name, string preferredProject)
+                => Task.FromResult<IReadOnlyList<NoteCodeTarget>>(MultipleTargets
+                    ? new[] { new NoteCodeTarget { Symbol = name, Project = "First" },
+                        new NoteCodeTarget { Symbol = name, Project = "Second" } }
+                    : new[] { new NoteCodeTarget { Symbol = name } });
+            public Task<bool> OpenNoteCodeTargetAsync(string name, NoteCodeTarget target)
+            {
+                OpenedNoteSymbol = name;
+                OpenedProject = target.Project;
+                return Task.FromResult(true);
+            }
         }
     }
 }

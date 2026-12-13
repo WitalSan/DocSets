@@ -47,6 +47,7 @@ namespace DocSets
         private string initializationStage = "created";
         private bool focusWhenReady;
         private bool toolbarVisible = true;
+        private bool _noteCodeNavigationEnabled;
         private string noteTagStylesJson = "[]";
 
         public event EventHandler CommentChanged;
@@ -54,6 +55,8 @@ namespace DocSets
         public event EventHandler SaveRequested;
         public event Action<bool> SaveStateChanged;
         public event Action<string> LinkActivated;
+        public event Action<string> NoteCodeNavigationRequested;
+        public event Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> NoteCodeNamesRequested;
         public Func<string, DocumentLink, Task<DocumentLink>> ResolveLinkTargetAsync { get; set; }
         public event Action<string> ExternalSymbolDropRequested;
         public event Action<string, string, string, string> ImageInsertionRequested;
@@ -135,6 +138,23 @@ namespace DocSets
         internal Task SimulateLinkPasteAsync(string html, string text)
             => webView.ExecuteScriptAsync("window.docsetsTestLinkPaste(" +
                 JsonConvert.SerializeObject(html) + "," + JsonConvert.SerializeObject(text) + ")");
+
+        internal Task SimulateNoteCodeKeyAsync(bool pressed)
+            => webView.ExecuteScriptAsync("window.docsetsTestNoteCodeKey(" +
+                JsonConvert.SerializeObject(pressed) + ")");
+
+        internal async Task<int> GetNoteCodeHighlightCountAsync()
+        {
+            var result = await webView.ExecuteScriptAsync("CSS.highlights.get('docsets-note-code')?.size || 0");
+            return JsonConvert.DeserializeObject<int>(result);
+        }
+
+        internal Task<string> SimulateNoteCodeClickAsync(string name)
+            => webView.ExecuteScriptAsync("window.docsetsTestNoteCodeClick(" +
+                JsonConvert.SerializeObject(name) + ")");
+
+        internal Task<string> GetNoteCodeTestStateAsync()
+            => webView.ExecuteScriptAsync("window.docsetsTestNoteCodeState()");
 
         internal async Task<bool> SimulateAttachmentAsync(string name, byte[] bytes, bool drop)
         {
@@ -367,6 +387,36 @@ namespace DocSets
         }
 
         public void SetLinkNodeId(string value) => linkNodeId = value ?? string.Empty;
+
+        public void SetNoteCodeNavigationEnabled(bool enabled)
+        {
+            _noteCodeNavigationEnabled = enabled;
+            if (ready) ApplyNoteCodeNavigation();
+        }
+
+        private void ApplyNoteCodeNavigation()
+        {
+            _ = webView.ExecuteScriptAsync("window.docsetsSetNoteCodeNavigation(" +
+                (_noteCodeNavigationEnabled ? "true" : "false") + ")");
+        }
+
+        private async Task HighlightNoteCodeAsync(int request, IReadOnlyList<string> names)
+        {
+            var lookup = NoteCodeNamesRequested;
+            if (!_noteCodeNavigationEnabled || lookup == null) return;
+            var note = linkNodeId;
+            try
+            {
+                var matches = await lookup(names);
+                if (!IsDisposed && ready && note == linkNodeId)
+                    await webView.ExecuteScriptAsync("window.docsetsHighlightNoteCode(" +
+                        request + "," + JsonConvert.SerializeObject(matches) + ")");
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Ссылки", "Не удалось подсветить имена символов.", exception);
+            }
+        }
 
         public void LoadComment(string value)
         {
@@ -907,6 +957,7 @@ namespace DocSets
                         "; contentEditable=" + contentEditable;
                     DocSetsLog.Current.Info("Заметки", editorName + ": " + initializationStage);
                     ready = true;
+                    if (_noteCodeNavigationEnabled) ApplyNoteCodeNavigation();
                     webView.Visible = true;
                     status.Visible = false;
                     _ = SetEditorSessionAsync(pendingHtml, pendingEditingSession);
@@ -943,6 +994,17 @@ namespace DocSets
                     break;
                 case "externalDrop":
                     ExternalSymbolDropRequested?.Invoke((string)message["text"] ?? string.Empty);
+                    break;
+                case "noteCodeNames":
+                    if (message["names"] is JArray names)
+                        _ = HighlightNoteCodeAsync((int?)message["request"] ?? 0,
+                            names.Where(name => name.Type == JTokenType.String).Take(96)
+                                .Select(name => (string)name).ToArray());
+                    break;
+                case "noteCodeClick":
+                    var symbolName = (string)message["name"];
+                    if (_noteCodeNavigationEnabled && !string.IsNullOrWhiteSpace(symbolName))
+                        NoteCodeNavigationRequested?.Invoke(symbolName);
                     break;
                 case "image":
                     var data = (string)message["data"] ?? string.Empty;

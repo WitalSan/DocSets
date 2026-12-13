@@ -122,6 +122,10 @@ namespace DocSets
                 viewModel.SaveSolutionState();
             };
             editor.LinkActivated += target => _ = ActivateLinkAsync(target);
+            editor.NoteCodeNamesRequested += names =>
+                viewModel?.NoteCodeNavigation?.FindNoteCodeNamesAsync(names) ??
+                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+            editor.NoteCodeNavigationRequested += name => _ = NavigateToNoteCodeAsync(name);
             editor.FileAttachmentSaveRequested += (bytes, name) =>
                 viewModel?.SaveFileAssetAsync(bytes, name) ??
                 Task.FromException<string>(new InvalidOperationException("Нет открытого DocSet."));
@@ -206,6 +210,7 @@ namespace DocSets
                 }
             }
             SetAssetDirectory(viewModel?.AssetDirectory);
+            editor.SetNoteCodeNavigationEnabled(viewModel?.NoteCodeNavigation != null);
             editor.SetNoteTagStyles(viewModel?.NoteTagStyles);
             var toolbarVisible = viewModel?.SolutionState?.JoditToolbarVisible ?? true;
             if (toolbarButton.Checked != toolbarVisible)
@@ -502,6 +507,34 @@ namespace DocSets
                 saveGate.Release();
                 if (dirty && !shuttingDown && !IsDisposed) idleSaveTimer.Start();
             }
+        }
+
+        private bool _navigatingNoteCode;
+
+        private async Task NavigateToNoteCodeAsync(string name)
+        {
+            var navigation = viewModel?.NoteCodeNavigation;
+            if (navigation == null || _navigatingNoteCode) return;
+            _navigatingNoteCode = true;
+            try
+            {
+                var note = item;
+                var targets = await navigation.FindNoteCodeTargetsAsync(name, note?.Project);
+                if (IsDisposed || !ReferenceEquals(note, item)) return;
+                if (targets.Count == 0)
+                {
+                    MessageBox.Show(this, $"Объявление «{name}» не найдено.", "Переход к коду");
+                    return;
+                }
+                var target = targets.Count == 1 ? targets[0] : NoteCodeTargetDialog.Choose(this, targets);
+                if (target != null && !await navigation.OpenNoteCodeTargetAsync(name, target) && !IsDisposed)
+                    MessageBox.Show(this, "Объявление изменилось. Повторите поиск.", "Переход к коду");
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Ссылки", "Не удалось перейти к объявлению.", exception);
+            }
+            finally { _navigatingNoteCode = false; }
         }
 
         private async Task ActivateLinkAsync(string target)
