@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +17,9 @@ namespace DocSets
             @"asset:(?<path>(?:images|files)/[A-Za-z0-9._-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex DataImagePattern = new Regex(
             @"data:(?<mime>image/(?:png|jpeg|gif|webp));base64,(?<data>[A-Za-z0-9+/=\r\n]+)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex AttachmentPattern = new Regex(
+            "\\bdata-docsets-attachment\\s*=\\s*(?<quote>['\"])(?<reference>asset:files/.*?)\\k<quote>",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public async Task<string> SaveImageAsync(string docSetDirectory, byte[] content,
@@ -45,8 +49,7 @@ namespace DocSets
         {
             if (string.IsNullOrWhiteSpace(docSetDirectory))
                 throw new ArgumentException("Необходимо указать каталог DocSet.", nameof(docSetDirectory));
-            if (content == null || content.Length == 0)
-                throw new ArgumentException("Вложенный файл пуст.", nameof(content));
+            if (content == null) throw new ArgumentNullException(nameof(content));
             var safeName = Path.GetFileName(originalName ?? string.Empty);
             if (string.IsNullOrWhiteSpace(safeName)) safeName = "attachment.bin";
             safeName = string.Concat(safeName.Select(character =>
@@ -85,8 +88,12 @@ namespace DocSets
 
         public IReadOnlyList<string> FindReferences(string markdown)
         {
-            return AssetPattern.Matches(markdown ?? "").Cast<Match>()
+            var content = markdown ?? "";
+            var attachments = AttachmentPattern.Matches(content).Cast<Match>()
+                .Select(match => WebUtility.HtmlDecode(match.Groups["reference"].Value));
+            return AssetPattern.Matches(AttachmentPattern.Replace(content, "")).Cast<Match>()
                 .Select(match => AssetPrefix + match.Groups["path"].Value)
+                .Concat(attachments)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 

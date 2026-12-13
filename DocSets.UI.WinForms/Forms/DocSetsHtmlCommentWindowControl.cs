@@ -122,6 +122,9 @@ namespace DocSets
                 viewModel.SaveSolutionState();
             };
             editor.LinkActivated += target => _ = ActivateLinkAsync(target);
+            editor.FileAttachmentSaveRequested += (bytes, name) =>
+                viewModel?.SaveFileAssetAsync(bytes, name) ??
+                Task.FromException<string>(new InvalidOperationException("Нет открытого DocSet."));
             editor.ResolveLinkTargetAsync = (kind, link) => viewModel?.ResolveLinkTargetAsync(kind, link)
                 ?? Task.FromResult<DocumentLink>(null);
             editor.ImageInsertionRequested += async (data, mime, name, requestId) =>

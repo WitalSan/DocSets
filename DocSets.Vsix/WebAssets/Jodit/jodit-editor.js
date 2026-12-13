@@ -283,11 +283,16 @@
       const source = attachment.getAttribute('data-docsets-attachment') || '';
       if (toEditor && source.toLowerCase().startsWith('asset:'))
         attachment.setAttribute('data-docsets-attachment',
-          ASSET_PREFIX + source.substring(6).replace(/^\/+/, ''));
-      else if (!toEditor && source.toLowerCase().startsWith(ASSET_PREFIX))
-        attachment.setAttribute('data-docsets-attachment',
-          'asset:' + source.substring(ASSET_PREFIX.length));
+          ASSET_PREFIX + source.substring(6).replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/'));
+      else if (!toEditor && source.toLowerCase().startsWith(ASSET_PREFIX)) {
+        const path = source.substring(ASSET_PREFIX.length);
+        let decoded = path;
+        try { decoded = decodeURIComponent(path); } catch (_) { }
+        attachment.setAttribute('data-docsets-attachment', 'asset:' + decoded);
+      }
     });
+    if (!toEditor)
+      template.content.querySelectorAll('[data-docsets-file-request]').forEach(marker => marker.remove());
     template.content.querySelectorAll('a[href]').forEach(anchor => {
       const href = anchor.getAttribute('href') || '';
       if (toEditor) {
@@ -552,7 +557,7 @@
       send({
         type: 'image',
         requestId,
-        mime: file.type || 'image/png',
+        mime: imageMime(file) || 'image/png',
         name: file.name || 'clipboard.png',
         data: value.substring(value.indexOf(',') + 1)
       });
@@ -562,7 +567,7 @@
 
   function insertImageFiles(files) {
     const images = Array.from(files || []).filter(file =>
-      file && (!file.type || file.type.toLowerCase().startsWith('image/')));
+      file && imageMime(file));
     if (!images.length || !editor) return false;
     images.forEach(file => {
       const requestId = 'jodit-image-' + (++requestNumber);
@@ -570,6 +575,46 @@
         '<span class="docsets-image-pending" contenteditable="false" ' +
         'data-docsets-image-request="' + requestId + '">Изображение…</span>');
       readImage(file, requestId);
+    });
+    return true;
+  }
+
+  function imageMime(file) {
+    if ((file.type || '').toLowerCase().startsWith('image/')) return file.type;
+    const extension = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i.exec(file.name || '');
+    if (!extension) return '';
+    const type = extension[1].toLowerCase();
+    return 'image/' + (type === 'jpg' ? 'jpeg' : type === 'svg' ? 'svg+xml' : type);
+  }
+
+  function reserveAttachment(name) {
+    const id = 'docsets-file-' + (++requestNumber);
+    editor.s.insertHTML('<span class="docsets-image-pending" contenteditable="false" ' +
+      'data-docsets-file-request="' + id + '">' + escapeHtml(name) + '…</span>');
+    return id;
+  }
+
+  function insertDroppedFiles(files) {
+    const items = Array.from(files || []).filter(Boolean);
+    if (!editor || !items.length) return false;
+    items.forEach(file => {
+      if (imageMime(file)) {
+        insertImageFiles([file]);
+        return;
+      }
+      const requestId = reserveAttachment(file.name);
+      if (file.size > 32 * 1024 * 1024) {
+        window.docsetsFailFileAttachment(requestId, 'Максимальный размер файла — 32 МиБ.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => window.docsetsFailFileAttachment(requestId, 'Не удалось прочитать файл.');
+      reader.onload = () => {
+        const value = String(reader.result || '');
+        send({ type: 'fileAttachment', requestId, name: file.name,
+          data: value.substring(value.indexOf(',') + 1) });
+      };
+      reader.readAsDataURL(file);
     });
     return true;
   }
@@ -1303,8 +1348,14 @@
       if (!event.clipboardData) return;
       const html = event.clipboardData.getData('text/html') || '';
       const text = event.clipboardData.getData('text/plain') || '';
-      const images = Array.from(event.clipboardData.files || []).filter(file =>
-        file && (!file.type || file.type.toLowerCase().startsWith('image/')));
+      const files = Array.from(event.clipboardData.files || []).filter(Boolean);
+      if (files.some(file => !imageMime(file))) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        insertDroppedFiles(files);
+        return;
+      }
+      const images = files;
       if (html && images.length) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -1317,10 +1368,21 @@
       event.stopImmediatePropagation();
       if (html) insertFormattedHtml(html, text);
       else if (images.length) insertImageFiles(images);
-      else insertPlainText(text);
+      else if (text) insertPlainText(text);
+      else send({ type: 'fileClipboard' });
+    }, true);
+    editable.addEventListener('dragover', event => {
+      if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.dataTransfer.dropEffect = 'copy';
     }, true);
     editable.addEventListener('drop', event => {
-      if (!event.dataTransfer || !insertImageFiles(event.dataTransfer.files)) return;
+      if (!event.dataTransfer?.files?.length) return;
+      const range = event.clientX >= 0 && event.clientY >= 0
+        ? document.caretRangeFromPoint(event.clientX, event.clientY) : null;
+      if (range && editable.contains(range.startContainer)) restoreRange(range);
+      if (!insertDroppedFiles(event.dataTransfer.files)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, true);
@@ -1636,6 +1698,36 @@
     return true;
   };
 
+  window.docsetsReserveClipboardFiles = names => {
+    if (!editor || !editor.editor.isContentEditable) return [];
+    return names.map(name => {
+      const mime = imageMime({ name });
+      if (!mime) return { id: reserveAttachment(name), mime };
+      const id = 'jodit-image-' + (++requestNumber);
+      editor.s.insertHTML('<span class="docsets-image-pending" contenteditable="false" ' +
+        'data-docsets-image-request="' + id + '">Изображение…</span>');
+      return { id, mime };
+    });
+  };
+
+  window.docsetsCompleteFileAttachment = (id, html) => {
+    const marker = document.querySelector('[data-docsets-file-request="' + id + '"]');
+    if (!marker) return false;
+    const template = document.createElement('template');
+    template.innerHTML = toEditorHtml(html);
+    marker.replaceWith(template.content);
+    editor.synchronizeValues();
+    editor.events.fire('change', editor.value);
+    return true;
+  };
+
+  window.docsetsFailFileAttachment = (id, message) => {
+    const marker = document.querySelector('[data-docsets-file-request="' + id + '"]');
+    if (!marker) return false;
+    marker.textContent = message;
+    return true;
+  };
+
   window.docsetsInsertMetafile = html => {
     if (!editor || !html) return false;
     const template = document.createElement('template');
@@ -1913,6 +2005,19 @@
       bubbles: true, cancelable: true, key: undo ? 'z' : backspace ? 'Backspace' : 'Tab',
       ctrlKey: !!undo, shiftKey: !!reverse
     }));
+  };
+
+  window.docsetsTestAttachment = (name, base64, drop) => {
+    if (!editor) return false;
+    const dataTransfer = new DataTransfer();
+    const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    dataTransfer.items.add(new File([bytes], name, { type: 'application/octet-stream' }));
+    if (!drop) return !editor.editor.dispatchEvent(new ClipboardEvent('paste', {
+      bubbles: true, cancelable: true, clipboardData: dataTransfer
+    }));
+    const options = { bubbles: true, cancelable: true, dataTransfer, clientX: -1000, clientY: -1000 };
+    const acceptsDrop = !editor.editor.dispatchEvent(new DragEvent('dragover', options));
+    return !editor.editor.dispatchEvent(new DragEvent('drop', options)) && acceptsDrop;
   };
 
   window.docsetsTestLinkPaste = (html, text) => {

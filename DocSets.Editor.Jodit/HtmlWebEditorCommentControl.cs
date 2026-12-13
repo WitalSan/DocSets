@@ -23,6 +23,7 @@ namespace DocSets
     public abstract class HtmlWebEditorCommentControl : UserControl
     {
         private const string AssetHostPrefix = "https://docsets.assets/";
+        private const int MaximumAttachmentBytes = 32 * 1024 * 1024;
         private static readonly TimeSpan WebViewInitializationTimeout = TimeSpan.FromSeconds(20);
         private readonly WebView2 webView = new WebView2 { Dock = DockStyle.Fill, AllowExternalDrop = true };
         private readonly Label status = new Label
@@ -56,6 +57,7 @@ namespace DocSets
         public Func<string, DocumentLink, Task<DocumentLink>> ResolveLinkTargetAsync { get; set; }
         public event Action<string> ExternalSymbolDropRequested;
         public event Action<string, string, string, string> ImageInsertionRequested;
+        public event Func<byte[], string, Task<string>> FileAttachmentSaveRequested;
         public event Action<byte[], string, int, int> MetafileInsertionRequested;
         public event Action<string, string, string, int, int> MetafilePreviewRequested;
 
@@ -133,6 +135,14 @@ namespace DocSets
         internal Task SimulateLinkPasteAsync(string html, string text)
             => webView.ExecuteScriptAsync("window.docsetsTestLinkPaste(" +
                 JsonConvert.SerializeObject(html) + "," + JsonConvert.SerializeObject(text) + ")");
+
+        internal async Task<bool> SimulateAttachmentAsync(string name, byte[] bytes, bool drop)
+        {
+            var result = await webView.ExecuteScriptAsync("window.docsetsTestAttachment(" +
+                JsonConvert.SerializeObject(name) + "," + JsonConvert.SerializeObject(Convert.ToBase64String(bytes)) +
+                "," + JsonConvert.SerializeObject(drop) + ")");
+            return result == "true";
+        }
 
         internal Task SimulateMixedPasteAsync(
             string html, string text, string base64, string mime, string name, string choice)
@@ -431,13 +441,129 @@ namespace DocSets
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if ((keyData == (Keys.Control | Keys.V) || keyData == (Keys.Shift | Keys.Insert)) &&
-                TryReadClipboardMetafile(out var bytes, out var format, out var width, out var height))
+            if (keyData == (Keys.Control | Keys.V) || keyData == (Keys.Shift | Keys.Insert))
             {
-                MetafileInsertionRequested?.Invoke(bytes, format, width, height);
-                return true;
+                if (TryPasteClipboardFiles()) return true;
+                if (TryReadClipboardMetafile(out var bytes, out var format, out var width, out var height))
+                {
+                    MetafileInsertionRequested?.Invoke(bytes, format, width, height);
+                    return true;
+                }
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private bool TryPasteClipboardFiles()
+        {
+            if (!ready || FileAttachmentSaveRequested == null) return false;
+            try
+            {
+                if (!Clipboard.ContainsFileDropList()) return false;
+                var paths = Clipboard.GetFileDropList().Cast<string>().Where(File.Exists).ToArray();
+                if (paths.Length == 0) return false;
+                _ = PasteClipboardFilesAsync(paths);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Вложения", "Не удалось прочитать список файлов из буфера обмена.", exception);
+                return false;
+            }
+        }
+
+        private async Task PasteClipboardFilesAsync(string[] paths)
+        {
+            var note = linkNodeId;
+            var directory = assetDirectory;
+            try
+            {
+                var names = paths.Select(Path.GetFileName).ToArray();
+                var result = await webView.ExecuteScriptAsync("window.docsetsReserveClipboardFiles(" +
+                    JsonConvert.SerializeObject(names) + ")");
+                var requests = JArray.Parse(result);
+                for (var index = 0; index < requests.Count && index < paths.Length; index++)
+                {
+                    if (!IsCurrentAttachmentTarget(note, directory)) return;
+                    var request = requests[index];
+                    var id = (string)request["id"];
+                    var mime = (string)request["mime"];
+                    var path = paths[index];
+                    try
+                    {
+                        var bytes = await Task.Run(() =>
+                        {
+                            EnsureAttachmentSize(new FileInfo(path).Length);
+                            return File.ReadAllBytes(path);
+                        });
+                        if (!IsCurrentAttachmentTarget(note, directory)) return;
+                        if (string.IsNullOrEmpty(mime))
+                            await SaveFileAttachmentAsync(id, names[index], bytes);
+                        else
+                            ImageInsertionRequested?.Invoke(Convert.ToBase64String(bytes), mime, names[index], id);
+                    }
+                    catch (Exception exception)
+                    {
+                        FailFileAttachment(id, names[index], exception, note, directory, !string.IsNullOrEmpty(mime));
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Вложения", "Не удалось вставить файлы из буфера обмена.", exception);
+            }
+        }
+
+        private bool IsCurrentAttachmentTarget(string note, string directory)
+            => !IsDisposed && ready && note == linkNodeId && directory == assetDirectory;
+
+        private static void EnsureAttachmentSize(long size)
+        {
+            if (size > MaximumAttachmentBytes)
+                throw new InvalidDataException("Максимальный размер файла — 32 МиБ.");
+        }
+
+        private async Task SaveBrowserFileAttachmentAsync(string id, string name, string data)
+        {
+            var note = linkNodeId;
+            var directory = assetDirectory;
+            try
+            {
+                EnsureAttachmentSize((long)data.Length * 3 / 4 - 2);
+                await SaveFileAttachmentAsync(id, name, Convert.FromBase64String(data));
+            }
+            catch (Exception exception)
+            {
+                FailFileAttachment(id, name, exception, note, directory);
+            }
+        }
+
+        private async Task SaveFileAttachmentAsync(string id, string name, byte[] bytes)
+        {
+            var note = linkNodeId;
+            var directory = assetDirectory;
+            EnsureAttachmentSize(bytes.Length);
+            var save = FileAttachmentSaveRequested;
+            if (save == null) throw new InvalidOperationException("Сохранение вложений недоступно.");
+            var fileName = Path.GetFileName(name);
+            if (string.IsNullOrWhiteSpace(fileName)) fileName = "attachment.bin";
+            var reference = await save(bytes, fileName);
+            if (!IsCurrentAttachmentTarget(note, directory)) return;
+            var html = AttachmentMarkup.Build(reference, fileName);
+            await webView.ExecuteScriptAsync("window.docsetsCompleteFileAttachment(" +
+                JsonConvert.SerializeObject(id) + "," + JsonConvert.SerializeObject(html) + ")");
+        }
+
+        private void FailFileAttachment(string id, string name, Exception exception, string note,
+            string directory, bool image = false)
+        {
+            var message = "Не удалось вставить " + name + ": " + exception.Message;
+            DocSetsLog.Current.Error("Вложения", message, exception);
+            if (!IsCurrentAttachmentTarget(note, directory)) return;
+            if (image)
+                FailImage(id, message);
+            else
+                _ = webView.ExecuteScriptAsync("window.docsetsFailFileAttachment(" +
+                    JsonConvert.SerializeObject(id) + "," + JsonConvert.SerializeObject(message) + ")");
         }
 
         private static bool TryReadClipboardMetafile(out byte[] bytes, out string format,
@@ -833,6 +959,13 @@ namespace DocSets
                         (string)message["format"] ?? string.Empty,
                         Math.Max(1, (int?)message["width"] ?? 1),
                         Math.Max(1, (int?)message["height"] ?? 1));
+                    break;
+                case "fileAttachment":
+                    _ = SaveBrowserFileAttachmentAsync((string)message["requestId"] ?? "",
+                        (string)message["name"] ?? "", (string)message["data"] ?? "");
+                    break;
+                case "fileClipboard":
+                    TryPasteClipboardFiles();
                     break;
                 case "copyContent":
                     CopyContentToClipboard((string)message["html"], (string)message["text"]);

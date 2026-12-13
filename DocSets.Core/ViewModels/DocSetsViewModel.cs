@@ -1692,9 +1692,22 @@ namespace DocSets
                     _state.NoteTagStyles.Add(style.Clone());
             foreach (var asset in envelope.Assets ?? new List<ClipboardAsset>())
             {
-                if (asset?.Content == null || asset.Content.Length == 0) continue;
-                _workspace.SaveImageAssetAsync(asset.Content, asset.MimeType,
-                    System.IO.Path.GetFileName(asset.Reference)).GetAwaiter().GetResult();
+                if (asset?.Content == null) continue;
+                var name = System.IO.Path.GetFileName(asset.Reference);
+                if ((asset.Reference ?? "").StartsWith("asset:files/", StringComparison.OrdinalIgnoreCase))
+                {
+                    name = Regex.Replace(name, "^[0-9a-f]{64}-", "", RegexOptions.IgnoreCase);
+                    var saved = _workspace.SaveFileAssetAsync(asset.Content, name).GetAwaiter().GetResult();
+                    if (!string.Equals(saved, asset.Reference, StringComparison.Ordinal))
+                    {
+                        var oldReference = System.Net.WebUtility.HtmlEncode(asset.Reference);
+                        var newReference = System.Net.WebUtility.HtmlEncode(saved);
+                        foreach (var node in envelope.Items)
+                            node.Content = node.Content?.Replace(oldReference, newReference);
+                    }
+                }
+                else if (asset.Content.Length > 0)
+                    _workspace.SaveImageAssetAsync(asset.Content, asset.MimeType, name).GetAwaiter().GetResult();
             }
             if (envelope.SourceContext != null)
                 RebaseClipboardNodes(envelope.Items, envelope.SourceContext, _workspace.CurrentSourceContext);

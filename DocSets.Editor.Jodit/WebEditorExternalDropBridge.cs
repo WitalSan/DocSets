@@ -17,6 +17,7 @@ namespace DocSets
   let internalDrag = false;
   const send = text => window.chrome.webview.postMessage({ type: 'externalDrop', text: String(text || '') });
   const isText = transfer => transfer && (!transfer.files || transfer.files.length === 0) &&
+    !Array.from(transfer.types || []).includes('Files') &&
     (!transfer.types || Array.from(transfer.types).some(x => x === 'text/plain' || x === 'Text' || x === 'text'));
   const isEditor = target => !!(target && target.closest && target.closest(
     '.jodit-wysiwyg,[contenteditable=true]'));

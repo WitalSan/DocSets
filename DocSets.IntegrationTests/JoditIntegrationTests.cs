@@ -1,6 +1,7 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -108,6 +109,14 @@ namespace DocSets.Tests
                         return value.Contains("data-docsets-attachment=\"asset:files/sample.docx\"") &&
                                value.Contains("sample.docx");
                     }, "Jodit потерял относительную asset-ссылку вложенного файла.");
+
+                    var attachmentStorage = new AssetStorageService();
+                    editor.FileAttachmentSaveRequested += (bytes, name) =>
+                        attachmentStorage.SaveFileAsync(Path.GetDirectoryName(assetDirectory), bytes, name);
+                    await AssertAttachmentAsync(editor, attachmentStorage, assetDirectory,
+                        "Файл #1 & тест.pdf", new byte[] { 1, 2, 3 }, false);
+                    await AssertAttachmentAsync(editor, attachmentStorage, assetDirectory,
+                        "Пустой файл.txt", Array.Empty<byte>(), true);
 
                     editor.LoadComment("<p>До объекта</p><div id=\"onenote-object-test\">" +
                         "Начало целевого объекта</div><p>После объекта</p>");
@@ -388,6 +397,25 @@ namespace DocSets.Tests
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        private static async Task AssertAttachmentAsync(JoditCommentControl editor, AssetStorageService storage,
+            string assetDirectory, string name, byte[] expected, bool drop)
+        {
+            editor.LoadComment("<p>Вложение</p>");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("Вложение"),
+                "Jodit не загрузил заметку для вставки файла.");
+            await editor.SetTestSelectionAsync(8);
+            Assert.True(await editor.SimulateAttachmentAsync(name, expected, drop));
+            string saved = null;
+            await WaitUntilAsync(async () =>
+            {
+                var html = await editor.GetCurrentCommentAsync();
+                saved = storage.FindReferences(html).FirstOrDefault(reference => reference.EndsWith(name, StringComparison.Ordinal));
+                return saved != null && !html.Contains("data-docsets-file-request");
+            }, "Jodit не вставил карточку вложения.");
+            var fullPath = storage.ResolveAssetPath(Path.GetDirectoryName(assetDirectory), saved);
+            CollectionAssert.AreEqual(expected, File.ReadAllBytes(fullPath));
         }
 
         private static async Task WaitUntilAsync(Func<bool> condition, string message)
