@@ -68,6 +68,8 @@ namespace DocSets.Tests
                     await WaitUntilAsync(async () => await editor.IsToolbarVisibleAsync(),
                         "Jodit не восстановил панель инструментов.");
 
+                    await AssertOutliningAsync(editor);
+
                     var html =
                         "<h2 style=\"color:#c00000\">Проверка Jodit</h2>" +
                         "<table><tbody><tr><td><strong>Ячейка</strong></td><td>2</td></tr></tbody></table>" +
@@ -397,6 +399,186 @@ namespace DocSets.Tests
             {
                 try { Directory.Delete(root, true); } catch { }
             }
+        }
+
+        private static async Task AssertOutliningAsync(JoditCommentControl editor)
+        {
+            await AssertOutlineContextMenuAsync(editor);
+            await AssertOutlineFromMenuAsync(editor,
+                "<p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p>",
+                "<p>Two</p><p>Three</p><p>Four</p>");
+            await AssertOutlineFromMenuAsync(editor,
+                "<p>One<br><strong>Two<br>Three</strong><br>Four<br>Five</p>",
+                "<p><strong>Two<br>Three</strong><br>Four</p>");
+            await AssertOutlineFromMenuAsync(editor,
+                "<div>One<br>Two<br>Three<br>Four<br>Five</div>",
+                "<div>Two<br>Three<br>Four</div>", tail: "<div>Five</div>");
+            await AssertOutlineFromMenuAsync(editor,
+                "<div class=\"lines\"><div>One</div><div>Two</div><div>Three</div><div>Four</div><div>Five</div></div>",
+                "<div>Two</div><div>Three</div><div>Four</div>",
+                prefix: "<div class=\"lines\">", tail: "<div>Five</div></div>");
+            await AssertOutlineFromMenuAsync(editor,
+                "<p><strong>Zero<br>One<br>Two</strong><br>Three<br>Four<br>Five</p>",
+                "<p><strong>Two</strong><br>Three<br>Four</p>",
+                "<p><strong>Zero</strong></p>", "<strong>One</strong>", 5);
+            await AssertObjectOutliningAsync(editor);
+
+            const string text = "<p>Outer</p><p><strong>Inner</strong></p><p id=\"nested-target\">Body</p><p>After</p>";
+            editor.LoadComment(text);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("After"),
+                "Jodit не загрузил текст для секций.");
+            var original = await editor.GetCurrentCommentAsync();
+            await editor.SetTestSelectionAsync(0, 14);
+            await editor.SimulateOutlineKeyAsync("H");
+            var outer = await editor.GetCurrentCommentAsync();
+            Assert.True(outer.StartsWith("<details", StringComparison.Ordinal) &&
+                outer.Contains(">Outer</summary>") && outer.EndsWith("</details><p>After</p>", StringComparison.Ordinal), outer);
+            editor.ExecuteEditorCommand("undo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == original,
+                "Undo не отменил создание секции.");
+            editor.ExecuteEditorCommand("redo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == outer,
+                "Redo не восстановил секцию.");
+
+            await editor.SetTestSelectionAsync(6, 8);
+            await editor.SimulateOutlineKeyAsync("H");
+            var nested = await editor.GetCurrentCommentAsync();
+            Assert.Equal(2, nested.Split(new[] { "<details" }, StringSplitOptions.None).Length - 1);
+            Assert.True(nested.Contains("><strong>Inner</strong></summary>"), nested);
+            await editor.SimulateOutlineKeyAsync("A");
+            Assert.Equal(2, await editor.GetFoldedSectionCountAsync());
+            Assert.Equal(nested, await editor.GetCurrentCommentAsync());
+            await editor.ScrollToAnchorAsync("nested-target");
+            Assert.Equal(0, await editor.GetFoldedSectionCountAsync());
+            Assert.Equal("Body", await editor.GetSelectedTextAsync());
+
+            await editor.SimulateOutlineKeyAsync("M");
+            Assert.Equal(1, await editor.GetFoldedSectionCountAsync());
+            editor.HighlightSearchMatch("Body", 0);
+            await WaitUntilAsync(async () => await editor.GetFoldedSectionCountAsync() == 0,
+                "Поиск не раскрыл вложенную секцию.");
+            await editor.ScrollToAnchorAsync("nested-target");
+            await editor.SimulateOutlineKeyAsync("U");
+            var unwrapped = await editor.GetCurrentCommentAsync();
+            Assert.Equal(1, unwrapped.Split(new[] { "<details" }, StringSplitOptions.None).Length - 1);
+            Assert.True(unwrapped.Contains("<p><strong>Inner</strong></p><p id=\"nested-target\">Body</p>"), unwrapped);
+            await editor.SimulateOutlineKeyAsync("A");
+            editor.ExecuteEditorCommand("undo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == nested,
+                "Undo не восстановил вложенную секцию после сворачивания.");
+            editor.ExecuteEditorCommand("redo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == unwrapped,
+                "Redo не развернул секцию обратно в текст.");
+            await editor.SimulateOutlineKeyAsync("X");
+            Assert.Equal(0, await editor.GetFoldedSectionCountAsync());
+        }
+
+        private static async Task AssertOutlineContextMenuAsync(JoditCommentControl editor)
+        {
+            const string text = "<p>Context title</p><p>Context body</p>";
+            editor.LoadComment(text);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == text,
+                "Jodit не загрузил текст для проверки контекстного меню.");
+            await editor.SetTestSelectionAsync(1, "ontext titleContext bod".Length);
+            const string create = "Создать секцию (Ctrl+M, Ctrl+H)";
+            var createMenu = await editor.SelectNativeOutlineMenuItemAsync(create);
+            Assert.True(createMenu.Contains(create) && createMenu.Count == 1,
+                "Команды в контекстном меню: " + string.Join(", ", createMenu));
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains(">Context title</summary>"),
+                "Команда контекстного меню не создала секцию.");
+
+            await editor.SetTestSelectionAsync("Context titleContext ".Length, "body".Length);
+            const string unwrap = "Удалить секцию (Ctrl+M, Ctrl+U)";
+            var sectionMenu = await editor.SelectNativeOutlineMenuItemAsync(unwrap);
+            Assert.True(sectionMenu.Contains(unwrap) &&
+                sectionMenu.Contains("Свернуть всё (Ctrl+M, Ctrl+A)"), string.Join(", ", sectionMenu));
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == text,
+                "Команда контекстного меню не удалила секцию.");
+        }
+
+        private static async Task AssertObjectOutliningAsync(JoditCommentControl editor)
+        {
+            const string firstTable = "<table><tbody><tr><td>First</td><td>Cell</td></tr></tbody></table>";
+            const string secondTable = "<table><tbody><tr><td>Second</td></tr></tbody></table>";
+            const string code = "<pre><code>line1\nline2</code></pre>";
+            const string original = "<p>Before</p>" + firstTable + secondTable + code + "<p>After</p>";
+            editor.LoadComment(original);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == original,
+                "Jodit не загрузил таблицы и блок кода для проверки секций.");
+
+            await editor.SetTestSelectionAsync("BeforeFi".Length);
+            Assert.True(await editor.ClickCreateOutlineMenuItemAsync());
+            var first = await editor.GetCurrentCommentAsync();
+            Assert.True(first.StartsWith("<p>Before</p><details", StringComparison.Ordinal) &&
+                first.Contains(">Таблица-1</summary><div data-docsets-section-body=\"\">" + firstTable + "</div></details>") &&
+                first.EndsWith(secondTable + code + "<p>After</p>", StringComparison.Ordinal), first);
+
+            await editor.SetTestSelectionAsync("BeforeТаблица-1FirstCellSe".Length);
+            await editor.SimulateOutlineKeyAsync("H");
+            var second = await editor.GetCurrentCommentAsync();
+            Assert.True(second.Contains(">Таблица-2</summary><div data-docsets-section-body=\"\">" + secondTable +
+                "</div></details>"), second);
+
+            await editor.SetTestSelectionAsync("BeforeТаблица-1FirstCellТаблица-2Secondli".Length);
+            await editor.SimulateOutlineKeyAsync("H");
+            var created = await editor.GetCurrentCommentAsync();
+            Assert.True(created.Contains(">Блок кода</summary><div data-docsets-section-body=\"\">" + code +
+                "</div></details><p>After</p>"), created);
+            editor.ExecuteEditorCommand("undo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == second,
+                "Undo не отменил создание секции для блока кода.");
+            editor.ExecuteEditorCommand("redo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == created,
+                "Redo не восстановил секцию для блока кода.");
+
+            await editor.SimulateOutlineKeyAsync("M");
+            Assert.Equal(1, await editor.GetFoldedSectionCountAsync());
+            await editor.SimulateOutlineKeyAsync("U");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == second,
+                "После удаления секции блок кода должен остаться без добавленного заголовка.");
+            editor.ExecuteEditorCommand("undo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == created,
+                "Undo не восстановил удалённую секцию для блока кода.");
+
+            var edited = created.Replace(">Блок кода</summary>", "><strong>Пример цикла</strong></summary>");
+            editor.LoadComment(edited);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == edited,
+                "Jodit не загрузил секцию с изменённым заголовком.");
+            await editor.SetTestSelectionAsync("BeforeТаблица-1FirstCellТаблица-2SecondПр".Length);
+            await editor.SimulateOutlineKeyAsync("U");
+            var withTitle = second.Replace(code, "<p><strong>Пример цикла</strong></p>" + code);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == withTitle,
+                "После удаления секции изменённый заголовок должен остаться с форматированием.");
+            editor.ExecuteEditorCommand("undo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == edited,
+                "Undo не восстановил секцию с изменённым заголовком.");
+
+            var legacy = created.Replace(" data-docsets-section-default-title=\"Блок кода\"", "");
+            editor.LoadComment(legacy);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == legacy,
+                "Jodit не загрузил секцию старого формата.");
+            await editor.SetTestSelectionAsync("BeforeТаблица-1FirstCellТаблица-2SecondБл".Length);
+            await editor.SimulateOutlineKeyAsync("U");
+            var withLegacyTitle = second.Replace(code, "<p>Блок кода</p>" + code);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == withLegacyTitle,
+                "После удаления секции старого формата заголовок должен остаться в заметке.");
+        }
+
+        private static async Task AssertOutlineFromMenuAsync(JoditCommentControl editor, string html, string body,
+            string prefix = "", string title = "One", int start = 0, string tail = "<p>Five</p>")
+        {
+            editor.LoadComment(html);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == html,
+                "Jodit не загрузил строки для проверки меню секций.");
+            await editor.SetTestSelectionAsync(start, "OneTwoThreeFour".Length - (start > 0 ? 1 : 0));
+            Assert.True(await editor.ClickCreateOutlineMenuItemAsync(), "Команда создания секции не найдена в меню.");
+            var section = await editor.GetCurrentCommentAsync();
+            Assert.True(section.StartsWith(prefix + "<details", StringComparison.Ordinal) &&
+                section.Contains(">" + title + "</summary>") &&
+                section.EndsWith(">" + body + "</div></details>" + tail, StringComparison.Ordinal), section);
+            editor.ExecuteEditorCommand("undo");
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == html,
+                "Undo не восстановил исходные пять строк.");
         }
 
         private static async Task AssertAttachmentAsync(JoditCommentControl editor, AssetStorageService storage,

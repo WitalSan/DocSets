@@ -18,6 +18,28 @@
     .jodit-workplace { min-height: 0 !important; }
     .jodit-wysiwyg, .jodit-source { box-sizing: border-box; overflow: auto !important; }
     .jodit-wysiwyg p { margin-block: 0; }
+    .jodit-wysiwyg details[data-docsets-section] {
+      border-inline-start: 2px solid #aeb8c2;
+      padding-inline-start: 6px;
+      margin-block: 2px;
+    }
+    .jodit-wysiwyg details[data-docsets-section] > summary {
+      position: relative;
+      display: block;
+      padding-inline-start: 22px;
+      font-weight: 600;
+    }
+    .jodit-wysiwyg details[data-docsets-section] > summary::before {
+      content: var(--docsets-outline-icon, "−");
+      position: absolute;
+      inset-inline-start: 0;
+      width: 18px;
+      text-align: center;
+      cursor: pointer;
+    }
+    .jodit-wysiwyg details[data-docsets-section] > [data-docsets-section-body] {
+      padding-inline-start: 22px;
+    }
     .jodit-wysiwyg a[href] { cursor: pointer; }
     ::highlight(docsets-note-code) { color: #0758b3; text-decoration: underline; background-color: #e4f0ff; }
     .jodit-wysiwyg .docsets-metafile {

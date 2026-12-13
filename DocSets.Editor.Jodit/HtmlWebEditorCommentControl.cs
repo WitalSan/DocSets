@@ -48,6 +48,7 @@ namespace DocSets
         private bool focusWhenReady;
         private bool toolbarVisible = true;
         private bool _noteCodeNavigationEnabled;
+        private CoreWebView2ContextMenuItem _outlineContextMenu;
         private string noteTagStylesJson = "[]";
 
         public event EventHandler CommentChanged;
@@ -138,6 +139,74 @@ namespace DocSets
         internal Task SimulateLinkPasteAsync(string html, string text)
             => webView.ExecuteScriptAsync("window.docsetsTestLinkPaste(" +
                 JsonConvert.SerializeObject(html) + "," + JsonConvert.SerializeObject(text) + ")");
+
+        internal Task SimulateOutlineKeyAsync(string key)
+            => webView.ExecuteScriptAsync("window.docsetsTestOutlineKey(" +
+                JsonConvert.SerializeObject(key) + ")");
+
+        internal async Task<bool> ClickCreateOutlineMenuItemAsync()
+        {
+            var value = await webView.ExecuteScriptAsync(
+                "(() => { const toolbar = document.querySelector('.jodit-toolbar-button_outline button'); " +
+                "if (!toolbar) return false; toolbar.click(); " +
+                "const item = document.querySelector('.jodit-toolbar-button_create button'); " +
+                "if (!item) return false; item.click(); return true; })()");
+            return JsonConvert.DeserializeObject<bool>(value);
+        }
+
+        internal async Task<IReadOnlyList<string>> SelectNativeOutlineMenuItemAsync(string label)
+        {
+            var core = webView.CoreWebView2;
+            var requested = new TaskCompletionSource<CoreWebView2ContextMenuRequestedEventArgs>();
+            CoreWebView2Deferral deferral = null;
+            void Capture(object sender, CoreWebView2ContextMenuRequestedEventArgs args)
+            {
+                args.Handled = true;
+                if (requested.Task.IsCompleted) return;
+                deferral = args.GetDeferral();
+                requested.TrySetResult(args);
+            }
+
+            var point = JObject.Parse(await webView.ExecuteScriptAsync(
+                "(() => { const rect = getSelection().getRangeAt(0).getClientRects()[0]; " +
+                "return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()"));
+            point["button"] = "right";
+            point["clickCount"] = 1;
+            point["type"] = "mousePressed";
+            core.ContextMenuRequested += Capture;
+            try
+            {
+                await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", point.ToString(Formatting.None));
+                point["type"] = "mouseReleased";
+                await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", point.ToString(Formatting.None));
+                var timeout = Task.Delay(TimeSpan.FromSeconds(5));
+                if (await Task.WhenAny(requested.Task, timeout) != requested.Task)
+                    return Array.Empty<string>();
+                var args = await requested.Task;
+                while (!timeout.IsCompleted)
+                {
+                    var item = _outlineContextMenu?.Children.FirstOrDefault(child => child.IsEnabled && child.Label == label);
+                    if (item != null)
+                    {
+                        args.SelectedCommandId = item.CommandId;
+                        return _outlineContextMenu.Children.Where(child => child.IsEnabled).Select(child => child.Label).ToArray();
+                    }
+                    await Task.Delay(20);
+                }
+                return Array.Empty<string>();
+            }
+            finally
+            {
+                core.ContextMenuRequested -= Capture;
+                deferral?.Complete();
+            }
+        }
+
+        internal async Task<int> GetFoldedSectionCountAsync()
+        {
+            var value = await webView.ExecuteScriptAsync("window.docsetsTestFoldedSectionCount()");
+            return JsonConvert.DeserializeObject<int>(value);
+        }
 
         internal Task SimulateNoteCodeKeyAsync(bool pressed)
             => webView.ExecuteScriptAsync("window.docsetsTestNoteCodeKey(" +
@@ -306,6 +375,7 @@ namespace DocSets
                 "(() => { const target = document.getElementById(" +
                 JsonConvert.SerializeObject(anchor) +
                 "); if (!target) return false; " +
+                "window.docsetsRevealOutline && window.docsetsRevealOutline(target); " +
                 "const editable = target.closest('.jodit-wysiwyg') || " +
                 "document.querySelector('.jodit-wysiwyg'); " +
                 "if (editable) editable.focus(); " +
@@ -902,7 +972,7 @@ namespace DocSets
             loading = true;
             try
             {
-                await webView.ExecuteScriptAsync("window.docsetsSetHtml(" +
+                await webView.ExecuteScriptAsync(OutlineScopeScript() + "window.docsetsSetHtml(" +
                     JsonConvert.SerializeObject(value ?? string.Empty) + ")");
             }
             finally { loading = false; }
@@ -936,10 +1006,16 @@ namespace DocSets
             loading = true;
             try
             {
-                await webView.ExecuteScriptAsync("window.docsetsRestoreSession(" +
+                await webView.ExecuteScriptAsync(OutlineScopeScript() + "window.docsetsRestoreSession(" +
                     session + "," + JsonConvert.SerializeObject(value ?? string.Empty) + ")");
             }
             finally { loading = false; }
+        }
+
+        private string OutlineScopeScript()
+        {
+            var scope = string.IsNullOrEmpty(linkNodeId) ? "" : assetDirectory + "|" + linkNodeId;
+            return "window.docsetsSetOutlineScope(" + JsonConvert.SerializeObject(scope) + ");";
         }
 
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -1042,7 +1118,7 @@ namespace DocSets
             }
         }
 
-        private void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs e)
+        private async void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs e)
         {
             if (e.ContextMenuTarget.HasLinkUri)
             {
@@ -1052,11 +1128,58 @@ namespace DocSets
                 e.MenuItems.Insert(0, edit);
             }
 
-            if (string.IsNullOrWhiteSpace(linkNodeId)) return;
-            var item = webView.CoreWebView2.Environment.CreateContextMenuItem(
-                "Copy Link", null, CoreWebView2ContextMenuItemKind.Command);
-            item.CustomItemSelected += async (_, __) => await CreateAnchorAndCopyLinkAsync();
-            e.MenuItems.Insert(0, item);
+            if (!string.IsNullOrWhiteSpace(linkNodeId))
+            {
+                var item = webView.CoreWebView2.Environment.CreateContextMenuItem(
+                    "Copy Link", null, CoreWebView2ContextMenuItemKind.Command);
+                item.CustomItemSelected += async (_, __) => await CreateAnchorAndCopyLinkAsync();
+                e.MenuItems.Insert(0, item);
+            }
+
+            if (!ready || loading || !e.ContextMenuTarget.IsEditable) return;
+            var deferral = e.GetDeferral();
+            try
+            {
+                var json = await webView.ExecuteScriptAsync("window.docsetsGetOutlineContextMenu()");
+                var commands = JsonConvert.DeserializeObject<JArray>(json);
+                if (commands == null || commands.Count == 0 || IsDisposed) return;
+                if (_outlineContextMenu == null)
+                {
+                    var environment = webView.CoreWebView2.Environment;
+                    var menu = environment.CreateContextMenuItem("Секции", null, CoreWebView2ContextMenuItemKind.Submenu);
+                    foreach (var command in commands)
+                    {
+                        var argument = JsonConvert.SerializeObject((string)command["command"]);
+                        var child = environment.CreateContextMenuItem((string)command["label"],
+                            null, CoreWebView2ContextMenuItemKind.Command);
+                        child.CustomItemSelected += async (_, __) => await RunOutlineContextCommandAsync(argument);
+                        menu.Children.Add(child);
+                    }
+                    _outlineContextMenu = menu;
+                }
+
+                for (var index = 0; index < commands.Count; index++)
+                    _outlineContextMenu.Children[index].IsEnabled = (bool)commands[index]["enabled"];
+                e.MenuItems.Insert(0, _outlineContextMenu);
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Заметки", "Не удалось открыть меню секций.", exception);
+            }
+            finally { deferral.Complete(); }
+        }
+
+        private async Task RunOutlineContextCommandAsync(string argument)
+        {
+            if (!ready || loading || IsDisposed) return;
+            try
+            {
+                await webView.ExecuteScriptAsync("window.docsetsRunOutlineContextCommand(" + argument + ")");
+            }
+            catch (Exception exception)
+            {
+                DocSetsLog.Current.Error("Заметки", "Не удалось выполнить команду секции.", exception);
+            }
         }
 
         private async Task EditContextLinkAsync()

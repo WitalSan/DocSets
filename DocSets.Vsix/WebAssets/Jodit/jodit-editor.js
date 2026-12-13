@@ -318,6 +318,310 @@
   const fromEditorHtml = value => transformHtml(value, false);
   const currentHtml = () => editor ? fromEditorHtml(editor.value || '') : '';
 
+  const outlineSelector = 'details[data-docsets-section]';
+  const outlineBody = 'div[data-docsets-section-body]';
+  const outlineTitleTags = /^(P|DIV|H[1-6])$/;
+  const outlineCommands = {
+    KeyH: { command: 'create', label: 'Создать секцию' },
+    KeyU: { command: 'unwrap', label: 'Удалить секцию' },
+    KeyM: { command: 'toggle', label: 'Свернуть или раскрыть секцию' },
+    KeyA: { command: 'collapse', label: 'Свернуть всё' },
+    KeyX: { command: 'expand', label: 'Развернуть всё' },
+    KeyL: { command: 'toggleAll', label: 'Переключить сворачивание всех секций' }
+  };
+  const outlineMenuLabels = Object.fromEntries(Object.entries(outlineCommands).map(([key, { command, label }]) =>
+    [command, label + ' (Ctrl+M, Ctrl+' + key.slice(3) + ')']));
+  const outlineStyle = document.createElement('style');
+  document.head.appendChild(outlineStyle);
+  let outlineScope = '';
+  let foldedSections = new Set();
+  let outlineChordUntil = 0;
+  let contextOutlineRange = null;
+
+  function drawOutlineState() {
+    outlineStyle.textContent = Array.from(foldedSections, id => {
+      const section = 'details[data-docsets-section=' + CSS.escape(id) + ']';
+      return section + ' > [data-docsets-section-body] { display: none; }\n' +
+        section + ' > summary { --docsets-outline-icon: "+"; }';
+    }).join('\n');
+  }
+
+  window.docsetsSetOutlineScope = scope => {
+    const key = scope ? 'docsets-outline:' + scope : '';
+    if (key === outlineScope) return;
+    outlineScope = key;
+    foldedSections = new Set();
+    try {
+      const saved = key ? JSON.parse(localStorage.getItem(key) || '[]') : [];
+      if (Array.isArray(saved))
+        foldedSections = new Set(saved.filter(id => typeof id === 'string' && id));
+    } catch (_) { }
+    drawOutlineState();
+  };
+
+  function updateOutlineState() {
+    drawOutlineState();
+    try {
+      if (outlineScope)
+        localStorage.setItem(outlineScope, JSON.stringify(Array.from(foldedSections)));
+    } catch (_) { }
+  }
+
+  window.docsetsRevealOutline = target => {
+    let updated = false;
+    for (let node = target; node && node !== editor?.editor; node = node.parentElement) {
+      if (node.matches(outlineSelector) && foldedSections.delete(node.dataset.docsetsSection))
+        updated = true;
+    }
+    if (updated) updateOutlineState();
+    return updated;
+  };
+
+  function outlineSelection() {
+    const root = editor.editor;
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (range && root.contains(range.commonAncestorContainer)) return range.cloneRange();
+    if (noteTagSavedRange && root.contains(noteTagSavedRange.commonAncestorContainer))
+      return noteTagSavedRange.cloneRange();
+    return null;
+  }
+
+  function outlineElement(node) {
+    return node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+  }
+
+  function outlineChildren(range) {
+    if (!range || range.collapsed) return [];
+    const root = editor.editor;
+    const ancestor = outlineElement(range.commonAncestorContainer);
+    const body = ancestor.closest(outlineBody);
+    const scope = body && root.contains(body) ? body : root;
+    let container = scope;
+    for (let block = ancestor.closest('div'); block && block !== scope; block = block.parentElement.closest('div')) {
+      if (Array.from(block.children).some(child => lineBlock.test(child.nodeName))) {
+        container = block;
+        break;
+      }
+    }
+    const children = Array.from(container.childNodes).filter(node => range.intersectsNode(node));
+    const last = children[children.length - 1];
+    if (last?.nodeType === Node.ELEMENT_NODE && last.contains(range.endContainer)) {
+      const line = document.createRange();
+      line.selectNodeContents(last);
+      if (sameLineStart(line, range.endContainer, range.endOffset)) children.pop();
+    }
+    return children.filter(node => node.nodeType !== Node.TEXT_NODE || node.data.trim());
+  }
+
+  function editOutline(range, change) {
+    if (range) restoreRange(range);
+    const history = editor.history;
+    const before = history.snapshot.make();
+    if (history.startValue.html !== before.html) history.updateStack();
+    else history.startValue = before;
+    editor.s.save();
+    try { change(); }
+    finally { editor.s.restore(); }
+    editor.synchronizeValues();
+    history.updateStack();
+    return true;
+  }
+
+  function selectedOutlineLines(block, selection) {
+    if (!outlineTitleTags.test(block?.nodeName) ||
+        Array.from(block.children).some(child => lineBlock.test(child.nodeName))) return [];
+    return collectIndentLines(block).filter(({ range }) => {
+      const start = range.comparePoint(selection.startContainer, selection.startOffset);
+      if (start > 0 || range.comparePoint(selection.endContainer, selection.endOffset) < 0 ||
+          sameLineStart(range, selection.endContainer, selection.endOffset)) return false;
+      if (start < 0 || range.collapsed) return true;
+      const suffix = range.cloneRange();
+      suffix.setStart(selection.startContainer, selection.startOffset);
+      return hasLineContent(suffix);
+    });
+  }
+
+  function splitOutlineBlock(block, lineBreak) {
+    const tailRange = document.createRange();
+    tailRange.selectNodeContents(block);
+    tailRange.setStartAfter(lineBreak);
+    const tail = block.cloneNode(false);
+    tail.removeAttribute('id');
+    tail.append(tailRange.extractContents());
+    lineBreak.remove();
+    block.after(tail);
+    return tail;
+  }
+
+  function newOutlineSection() {
+    const section = document.createElement('details');
+    section.open = true;
+    section.dataset.docsetsSection = 'section-' + (
+      self.crypto?.randomUUID ? crypto.randomUUID() :
+        Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+    const summary = document.createElement('summary');
+    const body = document.createElement('div');
+    body.dataset.docsetsSectionBody = '';
+    section.append(summary, body);
+    return { section, summary, body };
+  }
+
+  function outlineObjectTitle(block) {
+    if (block.localName === 'pre') return 'Блок кода';
+    const titles = new Set(Array.from(editor.editor.querySelectorAll(
+      'details[data-docsets-section-object="table"] > summary'), summary => summary.textContent.trim()));
+    let number = 1;
+    while (titles.has('Таблица-' + number)) number++;
+    return 'Таблица-' + number;
+  }
+
+  function outlineObject(range) {
+    const block = outlineElement(range?.startContainer)?.closest('table, pre');
+    if (!block?.contains(range.endContainer)) return null;
+    const parent = block.parentElement;
+    if (parent.matches(outlineBody) && parent.children.length === 1 &&
+        parent.parentElement.dataset.docsetsSectionObject === block.localName) return null;
+    return block;
+  }
+
+  function createObjectOutline(range, block) {
+    const title = outlineObjectTitle(block);
+    return editOutline(range, () => {
+      const { section, summary, body } = newOutlineSection();
+      section.dataset.docsetsSectionObject = block.localName;
+      section.dataset.docsetsSectionDefaultTitle = title;
+      summary.textContent = title;
+      block.replaceWith(section);
+      body.appendChild(block);
+    });
+  }
+
+  function outlineTextPlan(range) {
+    const children = outlineChildren(range);
+    const first = children[0];
+    const last = children[children.length - 1];
+    const firstLines = selectedOutlineLines(first, range);
+    if (!firstLines.length || (first === last && firstLines.length < 2)) return null;
+    const lastLines = first === last ? firstLines : selectedOutlineLines(last, range);
+    const { previousBreak, nextBreak: titleBreak } = firstLines[0];
+    return { first, last, previousBreak, titleBreak, suffixBreak: lastLines[lastLines.length - 1]?.nextBreak };
+  }
+
+  function createOutline(range) {
+    const block = outlineObject(range);
+    if (block) return createObjectOutline(range, block);
+    const plan = outlineTextPlan(range);
+    if (!plan) return false;
+    const { first, last, previousBreak, titleBreak, suffixBreak } = plan;
+
+    return editOutline(range, () => {
+      if (suffixBreak) splitOutlineBlock(last, suffixBreak);
+      const title = previousBreak ? splitOutlineBlock(first, previousBreak) : first;
+      let end = first === last ? title : last;
+      if (titleBreak && titleBreak !== suffixBreak) {
+        const remaining = splitOutlineBlock(title, titleBreak);
+        if (end === title) end = remaining;
+      }
+
+      const { section, summary, body } = newOutlineSection();
+      for (const attr of Array.from(title.attributes)) summary.setAttribute(attr.name, attr.value);
+      summary.dataset.docsetsTitleTag = title.localName;
+      summary.append(...title.childNodes);
+      const after = end.nextSibling;
+      for (let child = title.nextSibling; child && child !== after;) {
+        const next = child.nextSibling;
+        body.appendChild(child);
+        child = next;
+      }
+      title.replaceWith(section);
+    });
+  }
+
+  function unwrapOutline(section, range) {
+    const summary = section?.querySelector(':scope > summary');
+    const body = section?.querySelector(':scope > ' + outlineBody);
+    if (!summary || !body) return false;
+    if (summary.attributes.length === 0 &&
+        summary.innerHTML === section.dataset.docsetsSectionDefaultTitle) {
+      if (summary.contains(range?.startContainer)) {
+        range.setStart(body, 0);
+      }
+      return editOutline(range, () => section.replaceWith(...body.childNodes));
+    }
+    return editOutline(range, () => {
+      const tag = summary.dataset.docsetsTitleTag || 'p';
+      const title = document.createElement(outlineTitleTags.test(tag.toUpperCase()) ? tag : 'p');
+      for (const attr of Array.from(summary.attributes))
+        if (attr.name !== 'data-docsets-title-tag') title.setAttribute(attr.name, attr.value);
+      title.append(...summary.childNodes);
+      section.replaceWith(title, ...body.childNodes);
+    });
+  }
+
+  function runOutline(command, range = outlineSelection()) {
+    if (command === 'create') return createOutline(range);
+    const section = outlineElement(range?.startContainer)?.closest(outlineSelector);
+    if (command === 'unwrap') return unwrapOutline(section, range);
+    const sections = command === 'toggle' ? (section ? [section] : []) :
+      Array.from(editor.editor.querySelectorAll(outlineSelector));
+    if (!sections.length) return false;
+    const fold = command === 'collapse' ||
+      ((command === 'toggle' || command === 'toggleAll') &&
+        sections.every(node => !foldedSections.has(node.dataset.docsetsSection)));
+    for (const node of sections) {
+      if (fold) foldedSections.add(node.dataset.docsetsSection);
+      else foldedSections.delete(node.dataset.docsetsSection);
+    }
+    if (fold && range) {
+      const enclosing = sections.find(node =>
+        node.querySelector(':scope > ' + outlineBody)?.contains(range.startContainer));
+      if (enclosing) {
+        const caret = document.createRange();
+        caret.selectNodeContents(enclosing.querySelector(':scope > summary'));
+        caret.collapse(true);
+        restoreRange(caret);
+      }
+    }
+    updateOutlineState();
+    return true;
+  }
+
+  window.docsetsGetOutlineContextMenu = () => {
+    const range = contextOutlineRange;
+    if (!range || !editor.editor.contains(range.commonAncestorContainer)) return null;
+    const current = outlineElement(range.startContainer)?.closest(outlineSelector);
+    const hasSections = !!editor.editor.querySelector(outlineSelector);
+    const canCreate = !!(outlineObject(range) || outlineTextPlan(range));
+    return Object.entries(outlineMenuLabels).map(([command, label]) => ({
+      command, label, enabled: command === 'create' ? canCreate :
+        command === 'unwrap' || command === 'toggle' ? !!current : hasSections
+    }));
+  };
+
+  window.docsetsRunOutlineContextCommand = command => {
+    const range = contextOutlineRange;
+    contextOutlineRange = null;
+    if (!range || !editor.editor.contains(range.commonAncestorContainer)) return false;
+    return runOutline(command, range);
+  };
+
+  function handleOutlineKey(event) {
+    if (event.key === 'Control') return false;
+    const previous = outlineChordUntil;
+    outlineChordUntil = 0;
+    if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return false;
+    const code = event.code || 'Key' + String(event.key || '').toUpperCase();
+    const command = outlineCommands[code];
+    if (previous > Date.now() && command) {
+      runOutline(command.command);
+      return true;
+    }
+    if (code !== 'KeyM') return false;
+    outlineChordUntil = Date.now() + 2000;
+    return true;
+  }
+
   let noteCodeEnabled = false;
   let noteCodeActive = false;
   let noteCodeRequest = 0;
@@ -821,7 +1125,7 @@
   const indentWidth = 4;
   const paragraphIndent = 24;
   const pointsPerUnit = { pt: 1, px: 0.75, pc: 12, in: 72, cm: 72 / 2.54, mm: 72 / 25.4 };
-  const lineBlock = /^(ADDRESS|BLOCKQUOTE|DIV|H[1-6]|LI|OL|P|PRE|SECTION|TABLE|TBODY|TD|TH|TR|UL)$/;
+  const lineBlock = /^(ADDRESS|BLOCKQUOTE|DETAILS|DIV|H[1-6]|LI|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TD|TH|TR|UL)$/;
 
   function collectIndentLines(root) {
     const lines = [];
@@ -1015,7 +1319,8 @@
     const selected = selection.getRangeAt(0);
     const root = editor.editor;
     if (!root.isContentEditable || !root.contains(selected.commonAncestorContainer)) return false;
-    const lines = collectIndentLines(root).filter(({ range, code }) => {
+    const lines = collectIndentLines(root).filter(({ range, code, block }) => {
+      if (block.nodeName === 'SUMMARY') return false;
       if (selected.collapsed)
         return sameLineStart(range, selected.startContainer, selected.startOffset, code);
       if (range.comparePoint(selected.startContainer, selected.startOffset) === 1 ||
@@ -1249,15 +1554,26 @@
       askBeforePasteFromWord: false,
       processPasteHTML: true,
       defaultActionOnPaste: 'insert_as_html',
+      wrapNodes: { exclude: new Set(['hr', 'style', 'br', 'details']) },
       uploader: { insertImageAsBase64URI: true },
       buttons: [
-        'undo', 'redo', '|', 'paragraph', 'codeLanguage', 'noteTags', 'font', 'fontsize', 'brush', '|',
+        'undo', 'redo', '|', 'paragraph', 'outline', 'codeLanguage', 'noteTags', 'font', 'fontsize', 'brush', '|',
         'bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'eraser', '|',
         'ul', 'ol', 'outdent', 'indent', 'align', '|',
         'link', 'image', 'table', 'hr', 'symbols', '|',
         'find', 'selectall', 'source', 'fullsize'
       ],
       controls: {
+        outline: {
+          text: 'Секции',
+          tooltip: 'Сворачивание секций заметки',
+          list: outlineMenuLabels,
+          exec(jodit, current, context) {
+            const command = context?.control?.args?.[0];
+            if (command) runOutline(command);
+            return false;
+          }
+        },
         codeLanguage: {
           text: 'Код',
           tooltip: 'Вставить блок кода с выбором языка',
@@ -1301,6 +1617,23 @@
     const status = document.querySelector('#status');
     if (status) status.remove();
     const editable = editor.editor;
+    editor.events.on('afterFindAndSelect', () => {
+      const target = outlineElement(window.getSelection()?.anchorNode);
+      if (target && window.docsetsRevealOutline(target)) target.scrollIntoView({ block: 'nearest' });
+    });
+    editable.addEventListener('click', event => {
+      const summary = event.target.closest('summary');
+      const section = summary?.parentElement;
+      if (!section?.matches(outlineSelector)) return;
+      event.preventDefault();
+      const box = summary.getBoundingClientRect();
+      const indicator = getComputedStyle(summary).direction === 'rtl'
+        ? box.right - event.clientX : event.clientX - box.left;
+      if (event.detail !== 0 && (indicator < 0 || indicator > 22)) return;
+      const id = section.dataset.docsetsSection;
+      if (!foldedSections.delete(id)) foldedSections.add(id);
+      updateOutlineState();
+    }, true);
     document.addEventListener('keydown', event => {
       if (event.key === 'Control' && editable.contains(event.target))
         startNoteCodeLookup(editable);
@@ -1415,6 +1748,11 @@
     });
 
     editable.addEventListener('keydown', event => {
+      if (handleOutlineKey(event)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       const selection = window.getSelection();
       if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey &&
           changeLineIndent(selection, event.shiftKey)) {
@@ -1557,6 +1895,14 @@
     }, true);
     let contextLink = null;
     let editingLink = null;
+    document.addEventListener('contextmenu', event => {
+      contextOutlineRange = null;
+      if (!editable.contains(event.target) || !editable.isContentEditable) return;
+      const selection = outlineSelection();
+      const point = event.button === 2 && (!selection || selection.collapsed)
+        ? document.caretRangeFromPoint(event.clientX, event.clientY) : null;
+      contextOutlineRange = point && editable.contains(point.startContainer) ? point : selection;
+    }, true);
     editable.addEventListener('contextmenu', event => {
       contextLink = event.target.closest('a[href]');
       const attachment = event.target && event.target.closest
@@ -1628,6 +1974,7 @@
 
   window.docsetsSetHtml = html => {
     if (!editor) return false;
+    contextOutlineRange = null;
     clearNoteCode();
     lastPastedPlainText = null;
     suppressChanges = true;
@@ -1676,6 +2023,7 @@
 
   window.docsetsRestoreSession = (session, expectedHtml) => {
     if (!editor) return false;
+    contextOutlineRange = null;
     lastPastedPlainText = null;
     const expected = String(expectedHtml || '');
     if (!session || session.version !== 1 || String(session.html || '') !== expected ||
@@ -1769,6 +2117,7 @@
       let index;
       while ((index = haystack.indexOf(needle, offset)) >= 0) {
         if (count++ === occurrence) {
+          window.docsetsRevealOutline(node.parentElement);
           const range = document.createRange();
           range.setStart(node, index);
           range.setEnd(node, index + value.length);
@@ -2122,6 +2471,18 @@
       ctrlKey: !!undo, shiftKey: !!reverse
     }));
   };
+
+  window.docsetsTestOutlineKey = code => {
+    const sendKey = value => editor.editor.dispatchEvent(new KeyboardEvent('keydown', {
+      bubbles: true, cancelable: true, ctrlKey: true, code: 'Key' + value, key: value.toLowerCase()
+    }));
+    sendKey('M');
+    return !sendKey(code);
+  };
+
+  window.docsetsTestFoldedSectionCount = () =>
+    Array.from(editor.editor.querySelectorAll(outlineSelector))
+      .filter(node => getComputedStyle(node.querySelector(':scope > ' + outlineBody)).display === 'none').length;
 
   window.docsetsTestNoteCodeKey = pressed => {
     editor.editor.focus();
