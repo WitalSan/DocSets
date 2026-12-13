@@ -31,9 +31,21 @@
     group; your package should define its own command set in order to avoid collisions
     with command ids defined by other packages. -->
 
+    <Menus>
+      <Menu guid="guidDocSetsPackageCmdSet" id="DocSetsCopyMenu" priority="0x0003" type="Menu">
+        <Parent guid="guidDocSetsPackageCmdSet" id="DocSetsEditorContextGroup"/>
+        <Strings>
+          <ButtonText>Копировать</ButtonText>
+        </Strings>
+      </Menu>
+    </Menus>
+
     <Groups>
       <Group guid="guidDocSetsPackageCmdSet" id="DocSetsEditorContextGroup" priority="0x0001">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN"/>
+      </Group>
+      <Group guid="guidDocSetsPackageCmdSet" id="DocSetsCopyGroup" priority="0x0001">
+        <Parent guid="guidDocSetsPackageCmdSet" id="DocSetsCopyMenu"/>
       </Group>
     </Groups>
 
@@ -72,10 +84,17 @@
         </Strings>
       </Button>
 
-      <Button guid="guidDocSetsPackageCmdSet" id="CopyLinkFromEditorCommandId" priority="0x0003" type="Button">
-        <Parent guid="guidDocSetsPackageCmdSet" id="DocSetsEditorContextGroup"/>
+      <Button guid="guidDocSetsPackageCmdSet" id="CopyLinkFromEditorCommandId" priority="0x0001" type="Button">
+        <Parent guid="guidDocSetsPackageCmdSet" id="DocSetsCopyGroup"/>
         <Strings>
-          <ButtonText>DockSets: Copy Link</ButtonText>
+          <ButtonText>Ссылку на элемент</ButtonText>
+        </Strings>
+      </Button>
+
+      <Button guid="guidDocSetsPackageCmdSet" id="CopyFileLinkFromEditorCommandId" priority="0x0002" type="Button">
+        <Parent guid="guidDocSetsPackageCmdSet" id="DocSetsCopyGroup"/>
+        <Strings>
+          <ButtonText>Ссылку на файл</ButtonText>
         </Strings>
       </Button>
     </Buttons>
@@ -105,7 +124,10 @@
       <IDSymbol name="AddBookmarkFromEditorCommandId" value="0x0101" />
       <IDSymbol name="FindBookmarkFromEditorCommandId" value="0x0102" />
       <IDSymbol name="CopyLinkFromEditorCommandId" value="0x0103" />
+      <IDSymbol name="CopyFileLinkFromEditorCommandId" value="0x0104" />
       <IDSymbol name="DocSetsEditorContextGroup" value="0x1020" />
+      <IDSymbol name="DocSetsCopyMenu" value="0x1021" />
+      <IDSymbol name="DocSetsCopyGroup" value="0x1022" />
     </GuidSymbol>
 
     <GuidSymbol name="guidImages" value="{3853dfe8-8a8d-4a50-9682-ab089bb4a529}" >

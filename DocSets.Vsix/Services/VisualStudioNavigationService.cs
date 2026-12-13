@@ -1,3 +1,4 @@
+using EnvDTE;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using System;
@@ -39,18 +40,8 @@ namespace DocSets
                 return true;
             }
 
-            var fullPath = _pathResolver(item);
-            if (!File.Exists(fullPath))
-            {
-                VsShellUtilities.ShowMessageBox(
-                    _package,
-                    $"Файл не найден:{Environment.NewLine}{fullPath}",
-                    "DocSets",
-                    OLEMSGICON.OLEMSGICON_WARNING,
-                    OLEMSGBUTTON.OLEMSGBUTTON_OK,
-                    OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
-                return false;
-            }
+            var fullPath = ResolveExistingFile(item);
+            if (fullPath == null) return false;
 
             await _roslyn.OpenFileAtAsync(
                 fullPath,
@@ -58,6 +49,32 @@ namespace DocSets
                 Math.Max(1, item.Column));
             await _roslyn.RestoreEditorStateAsync(item, Math.Max(1, item.Line));
             return true;
+        }
+
+        public async Task<bool> OpenFileAsync(DocumentItem file)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var fullPath = ResolveExistingFile(file);
+            if (fullPath == null) return false;
+
+            var dte = await _package.GetServiceAsync(typeof(DTE)) as DTE;
+            return dte?.ItemOperations.OpenFile(fullPath) != null;
+        }
+
+        private string ResolveExistingFile(DocumentItem file)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (file == null) return null;
+            var fullPath = _pathResolver(file);
+            if (File.Exists(fullPath)) return fullPath;
+            VsShellUtilities.ShowMessageBox(
+                _package,
+                $"Файл не найден:{Environment.NewLine}{fullPath}",
+                "DocSets",
+                OLEMSGICON.OLEMSGICON_WARNING,
+                OLEMSGBUTTON.OLEMSGBUTTON_OK,
+                OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+            return null;
         }
 
         public Task<bool> OpenSymbolAsync(string symbol, string project)

@@ -2349,10 +2349,10 @@ namespace DocSets
         public async Task<bool> OpenFileLinkAsync(string path, string sourceId = "")
         {
             if (string.IsNullOrWhiteSpace(path)) return false;
-            return await _navigation.OpenBookmarkAsync(new DocumentItem
+            return await _navigation.OpenFileAsync(new DocumentItem
             {
                 Type = BookmarkType.File, NodeType = NodeType.Item, SourceId = sourceId ?? "",
-                Path = path, Line = 1, Column = 1
+                Path = path
             });
         }
 

@@ -44,8 +44,11 @@ internal sealed class DesktopNavigationService : INavigationService
     }
 
     public Task<bool> OpenBookmarkAsync(DocumentItem item)
+        => OpenFileAsync(item);
+
+    public Task<bool> OpenFileAsync(DocumentItem file)
     {
-        var path = _pathResolver(item);
+        var path = _pathResolver(file);
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Task.FromResult(false);
         Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         return Task.FromResult(true);

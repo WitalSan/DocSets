@@ -8,6 +8,7 @@ namespace DocSets
     public interface INavigationService
     {
         Task<bool> OpenBookmarkAsync(DocumentItem item);
+        Task<bool> OpenFileAsync(DocumentItem file);
         Task<bool> OpenSymbolAsync(string symbol, string project);
         Task OpenUrlAsync(string url);
     }

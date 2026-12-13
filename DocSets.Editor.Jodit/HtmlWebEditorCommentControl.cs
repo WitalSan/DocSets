@@ -113,6 +113,14 @@ namespace DocSets
             return JsonConvert.DeserializeObject<string>(result) ?? string.Empty;
         }
 
+        internal async Task<string> GetFirstLinkFontFamilyAsync()
+        {
+            var result = await webView.ExecuteScriptAsync("(() => { " +
+                "const link = document.querySelector('.jodit-wysiwyg a[href]'); " +
+                "return link ? getComputedStyle(link).fontFamily : ''; })()");
+            return JsonConvert.DeserializeObject<string>(result) ?? string.Empty;
+        }
+
         internal Task SimulateImageInsertionAsync(string base64, string mime, string name)
             => webView.ExecuteScriptAsync("window.docsetsTestInsertImage(" +
                 JsonConvert.SerializeObject(base64 ?? string.Empty) + "," +

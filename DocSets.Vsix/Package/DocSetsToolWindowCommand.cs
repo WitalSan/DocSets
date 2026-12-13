@@ -19,6 +19,7 @@ namespace DocSets
         public const int AddBookmarkFromEditorCommandId = 0x0101;
         public const int FindBookmarkFromEditorCommandId = 0x0102;
         public const int CopyLinkFromEditorCommandId = 0x0103;
+        public const int CopyFileLinkFromEditorCommandId = 0x0104;
 
         /// <summary>
         /// Command menu group (command set GUID).
@@ -55,6 +56,8 @@ namespace DocSets
 
             var copyLinkCommandId = new CommandID(CommandSet, CopyLinkFromEditorCommandId);
             commandService.AddCommand(new MenuCommand(ExecuteCopyLinkFromEditor, copyLinkCommandId));
+            var copyFileLinkCommandId = new CommandID(CommandSet, CopyFileLinkFromEditorCommandId);
+            commandService.AddCommand(new MenuCommand(ExecuteCopyLinkFromEditor, copyFileLinkCommandId));
         }
 
         /// <summary>
@@ -126,15 +129,16 @@ namespace DocSets
         private void ExecuteCopyLinkFromEditor(object sender, EventArgs e)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            var fileOnly = sender is MenuCommand command && command.CommandID.ID == CopyFileLinkFromEditorCommandId;
 
-            package.JoinableTaskFactory.RunAsync(async delegate
+            _ = package.JoinableTaskFactory.RunAsync(async delegate
             {
                 try
                 {
                     await package.JoinableTaskFactory.SwitchToMainThreadAsync(package.DisposalToken);
                     var window = package.FindToolWindow(typeof(DocSetsToolWindow), 0, true);
                     if (window?.Content is DocSetsWinFormsHostControl host)
-                        await host.CopyLinkFromEditorAsync();
+                        await host.CopyLinkFromEditorAsync(fileOnly);
                 }
                 catch (Exception exception)
                 {

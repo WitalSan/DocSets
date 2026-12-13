@@ -26,6 +26,7 @@ namespace DocSets.Tests
                 "<p>Заметка символа</p><p><a href=\"bookmark:file-note#section\">К фрагменту</a></p>");
             var fileNote = CreateNote("file-note", BookmarkType.File,
                 "<p>Заметка файла</p><p><span id=\"section\">Целевой фрагмент</span></p>" +
+                "<p><a href=\"file:backend|sample.cs\">Открыть файл</a></p>" +
                 "<p><strong>Sample</strong>.<em>Run</em></p>" +
                 "<p><strong>Sample</strong>.Run&lt;T&gt;</p><p>Sample.<b>Run</b>(int);</p>" +
                 "<p><b>Sample</b>.Missing</p>");
@@ -47,6 +48,7 @@ namespace DocSets.Tests
                 await window.AttachAsync(model, null, source);
                 await WaitAsync(async () => editor.IsReady &&
                     (await editor.GetCurrentCommentAsync()).Contains("К заметке символа"));
+                Assert.False((await editor.GetFirstLinkFontFamilyAsync()).Contains("monospace"));
                 Assert.True(source.LastOpenedAtUtc.HasValue);
                 Assert.Equal(source.CreatedAtUtc, source.ModifiedAtUtc);
 
@@ -64,6 +66,12 @@ namespace DocSets.Tests
                 Assert.Equal(undoCount, model.UndoOperations.Count);
                 Assert.True(model.SelectNoteById("missing-note") == null);
                 Assert.True(ReferenceEquals(model.SelectedNode, fileNote));
+
+                await editor.SimulateFirstLinkClickAsync();
+                await WaitAsync(() => Task.FromResult(host.OpenedFile != null));
+                Assert.Equal("sample.cs", host.OpenedFile.Path);
+                Assert.Equal("backend", host.OpenedFile.SourceId);
+                Assert.Equal(0, host.OpenedCode);
 
                 await editor.SimulateNoteCodeKeyAsync(true);
                 try { await WaitAsync(async () => await editor.GetNoteCodeHighlightCountAsync() == 3); }
@@ -165,6 +173,7 @@ namespace DocSets.Tests
             public TestHost(SolutionContext context) => Current = context;
             public SolutionContext Current { get; }
             public int OpenedCode { get; private set; }
+            public DocumentItem OpenedFile { get; private set; }
             public string OpenedNoteSymbol { get; private set; }
             public string OpenedProject { get; private set; }
             public bool MultipleTargets { get; set; }
@@ -183,6 +192,11 @@ namespace DocSets.Tests
             {
                 if (NavigationSucceeds) OpenedCode++;
                 return Task.FromResult(NavigationSucceeds);
+            }
+            public Task<bool> OpenFileAsync(DocumentItem file)
+            {
+                OpenedFile = file;
+                return Task.FromResult(true);
             }
             public Task<bool> OpenSymbolAsync(string symbol, string project) => Task.FromResult(false);
             public Task OpenUrlAsync(string url) => Task.CompletedTask;

@@ -297,24 +297,24 @@ namespace DocSets
             return System.Threading.Tasks.Task.CompletedTask;
         }
 
-        public async System.Threading.Tasks.Task CopyLinkFromEditorAsync()
+        public async System.Threading.Tasks.Task CopyLinkFromEditorAsync(bool fileOnly = false)
         {
             var bookmark = await _viewModel.CreateBookmarkFromActiveDocumentAsync(showErrors: false);
             if (bookmark == null) return;
 
-            var link = bookmark.EditorState?.HasSelection == true
+            var link = !fileOnly && bookmark.EditorState?.HasSelection == true
                 ? await DocumentLinkService.ResolveDroppedCodeAsync(
                     _viewModel, bookmark.EditorState.SelectedText, bookmark)
                 : null;
             if (link == null)
             {
-                var hasSymbol = !string.IsNullOrWhiteSpace(bookmark.Symbol);
+                var hasSymbol = !fileOnly && !string.IsNullOrWhiteSpace(bookmark.Symbol);
                 link = new DocumentLink
                 {
                     Kind = hasSymbol ? DocumentLinkKind.Symbol : DocumentLinkKind.File,
                     Target = hasSymbol ? bookmark.Symbol : bookmark.Path,
-                    Caption = bookmark.Name,
-                    Project = bookmark.Project,
+                    Caption = fileOnly ? System.IO.Path.GetFileName(bookmark.Path) : bookmark.Name,
+                    Project = fileOnly ? string.Empty : bookmark.Project,
                     SourceId = bookmark.SourceId
                 };
             }

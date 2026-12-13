@@ -166,6 +166,7 @@ namespace DocSets.Tests
                 Assert.True(html.Contains("Before ") && html.Contains("DocumentItem.Display") &&
                             html.Contains(" After") && html.Contains("symbol:test|DocSets.DocumentItem.Display"),
                     "Jodit не вставил HTML-ссылку с пробелами. Получено: " + html);
+                Assert.True((await editor.GetFirstLinkFontFamilyAsync()).StartsWith("Consolas", StringComparison.OrdinalIgnoreCase));
             }
         }
 
@@ -250,6 +251,7 @@ namespace DocSets.Tests
                 (await editor.GetCurrentCommentAsync()).Contains(
                     "data-docsets-code-bookmark="),
                 "Jodit потерял payload кодовой закладки после повторной загрузки заметки.");
+            Assert.True((await editor.GetFirstLinkFontFamilyAsync()).StartsWith("Consolas", StringComparison.OrdinalIgnoreCase));
             await editor.SimulateFirstLinkClickAsync();
             await WaitUntilAsync(() => string.Equals(activatedLink,
                     "bookmark:" + codeLink.Target, StringComparison.Ordinal),

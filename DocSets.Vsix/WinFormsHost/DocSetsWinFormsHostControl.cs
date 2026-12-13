@@ -152,10 +152,10 @@ namespace DocSets
             await winFormsControl.FindBookmarksFromEditorAsync();
         }
 
-        internal async System.Threading.Tasks.Task CopyLinkFromEditorAsync()
+        internal async System.Threading.Tasks.Task CopyLinkFromEditorAsync(bool fileOnly)
         {
             await EnsureLoadedAsync();
-            await winFormsControl.CopyLinkFromEditorAsync();
+            await winFormsControl.CopyLinkFromEditorAsync(fileOnly);
         }
 
         private async System.Threading.Tasks.Task EnsureLoadedAsync()
