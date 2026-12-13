@@ -1,3 +1,5 @@
+using Aga.Controls.Tree;
+using Aga.Controls.Tree.NodeControls;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -140,6 +142,59 @@ namespace DocSets.Tests
             var restoredSource = restored.State.Sets.SelectMany(set => set.Children).Single(node => node.Id == source.Id);
             Assert.Equal(source.CreatedAtUtc, restoredSource.CreatedAtUtc);
             Assert.Equal(source.ModifiedAtUtc, restoredSource.ModifiedAtUtc);
+
+            await VerifyFolderToggleKeepsInlineNameAsync(model, fileNote.Id);
+        }
+
+        private static async Task VerifyFolderToggleKeepsInlineNameAsync(DocSetsViewModel model, string id)
+        {
+            var item = model.SelectNoteById(id);
+            Assert.NotNull(item);
+            using (var form = new Form { Width = 900, Height = 650, ShowInTaskbar = false })
+            using (var control = new DocSetsWinFormsControl(model))
+            {
+                form.Controls.Add(control);
+                form.Show();
+                var button = control.Controls.Find("FolderToggle", true).OfType<CheckBox>().Single();
+                var tree = FindTrees(control).First(candidate => FindNode(candidate.Root, item) != null);
+                tree.SelectedNode = FindNode(tree.Root, item);
+                await WaitAsync(() => Task.FromResult(button.Enabled && ReferenceEquals(control.CurrentCommentItem, item)));
+
+                var nameEditor = tree.NodeControls.OfType<NodeTextBox>().Single(editor => editor.EditEnabled);
+                nameEditor.BeginEdit();
+                Assert.NotNull(tree.CurrentEditor);
+                ((TextBox)tree.CurrentEditor).Text = "Папка с новым именем";
+                button.Checked = true;
+                await WaitAsync(() => Task.FromResult(item.NodeType == NodeType.Folder));
+                Assert.Equal("Папка с новым именем", item.Name);
+                Assert.True(tree.CurrentEditor == null);
+                await model.SaveAsync();
+            }
+
+            var saved = await new DocSetDocumentRepository().OpenAsync(model.ActiveDocSetDirectory);
+            var folder = saved.State.Sets.SelectMany(set => set.Children).Single(node => node.Id == id);
+            Assert.Equal(NodeType.Folder, folder.NodeType);
+            Assert.Equal("Папка с новым именем", folder.Name);
+
+            IEnumerable<TreeViewAdv> FindTrees(Control owner)
+            {
+                foreach (Control child in owner.Controls)
+                {
+                    if (child is TreeViewAdv tree) yield return tree;
+                    foreach (var nested in FindTrees(child)) yield return nested;
+                }
+            }
+
+            TreeNodeAdv FindNode(TreeNodeAdv root, DocumentItem target)
+            {
+                if (root.Tag is BookmarkTreeNode tag && ReferenceEquals(tag.Item, target)) return root;
+                foreach (var child in root.Children)
+                {
+                    var match = FindNode(child, target);
+                    if (match != null) return match;
+                }
+                return null;
+            }
         }
 
         private static DocumentItem CreateNote(string id, BookmarkType type, string html)

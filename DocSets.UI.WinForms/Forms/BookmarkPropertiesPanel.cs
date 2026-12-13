@@ -34,6 +34,7 @@ namespace DocSets
         private bool loading;
         private bool multipleSelection;
         private bool loadedAllPinned;
+        private string _loadedName = string.Empty;
         private DocumentItem item;
         private BookmarkColor selectedColor;
 
@@ -77,7 +78,8 @@ namespace DocSets
                 multipleSelection = multiple;
                 loadedAllPinned = value != null && allPinned;
                 Enabled = value != null;
-                nameTextBox.Text = value?.Name ?? string.Empty;
+                _loadedName = value?.Name ?? string.Empty;
+                nameTextBox.Text = _loadedName;
                 _dates.ShowItem(multiple ? null : value);
                 folderCheckBox.Checked = value?.NodeType == NodeType.Folder;
                 var type = value?.Type ?? BookmarkType.Empty;
@@ -118,6 +120,18 @@ namespace DocSets
             RequestPreviewIfVisible();
         }
 
+
+        internal void RefreshName(DocumentItem value)
+        {
+            if (value == null || loading || multipleSelection || !ReferenceEquals(item, value)) return;
+            var untouched = string.Equals(nameTextBox.Text, _loadedName, StringComparison.Ordinal);
+            _loadedName = value.Name ?? string.Empty;
+            if (!untouched) return;
+
+            loading = true;
+            try { nameTextBox.Text = _loadedName; }
+            finally { loading = false; }
+        }
 
         public string GetPendingChangeDescription()
         {

@@ -12,7 +12,7 @@ namespace DocSets
     {
         private readonly TextBox nameTextBox = new TextBox();
         private readonly BookmarkDateFields _dates = new BookmarkDateFields();
-        private readonly CheckBox folderCheckBox = new CheckBox();
+        private readonly CheckBox folderCheckBox = new CheckBox { Name = "FolderToggle" };
         private readonly RadioButton emptyButton = new RadioButton();
         private readonly RadioButton symbolButton = new RadioButton();
         private readonly RadioButton fileButton = new RadioButton();
@@ -43,6 +43,7 @@ namespace DocSets
         private bool loading;
         private bool multipleSelection;
         private bool loadedAllPinned;
+        private string _loadedName = string.Empty;
         private DocumentItem item;
         private BookmarkColor selectedColor;
         private Point breadcrumbDragStart;
@@ -50,6 +51,7 @@ namespace DocSets
         private bool _externalDocking;
 
         public event EventHandler ItemChanged;
+        internal event EventHandler FolderChanged;
         public event EventHandler ColorChanged;
         public event EventHandler RefreshCodeRequested;
         public event EventHandler OpenJoditWindowRequested;
@@ -64,7 +66,10 @@ namespace DocSets
             Dock = DockStyle.Fill;
             BuildLayout();
             WireChanges(detailsHost);
-            folderCheckBox.CheckedChanged += Changed;
+            folderCheckBox.CheckedChanged += (_, __) =>
+            {
+                if (!loading) FolderChanged?.Invoke(this, EventArgs.Empty);
+            };
             LoadItem(null);
             DocSetsLog.Current.Info("Интерфейс", "Окно DocSets открыто.");
         }
@@ -188,7 +193,8 @@ namespace DocSets
                 multipleSelection = multiple;
                 loadedAllPinned = value != null && allPinned;
                 Enabled = true;
-                nameTextBox.Text = value?.Name ?? string.Empty;
+                _loadedName = value?.Name ?? string.Empty;
+                nameTextBox.Text = _loadedName;
                 _dates.ShowItem(multiple ? null : value);
                 folderCheckBox.Checked = value?.NodeType == NodeType.Folder;
                 var type = value?.Type ?? BookmarkType.Empty;
@@ -232,6 +238,18 @@ namespace DocSets
             RequestPreviewIfVisible();
         }
 
+
+        internal void RefreshName(DocumentItem value)
+        {
+            if (value == null || loading || multipleSelection || !ReferenceEquals(item, value)) return;
+            var untouched = string.Equals(nameTextBox.Text, _loadedName, StringComparison.Ordinal);
+            _loadedName = value.Name ?? string.Empty;
+            if (!untouched) return;
+
+            loading = true;
+            try { nameTextBox.Text = _loadedName; }
+            finally { loading = false; }
+        }
 
         public string GetPendingChangeDescription()
         {

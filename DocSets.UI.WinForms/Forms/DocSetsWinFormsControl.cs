@@ -2266,6 +2266,12 @@ namespace DocSets
                 _experimentalPropertiesSaveTimer.Interval = 500;
                 _experimentalPropertiesSaveTimer.Start();
             };
+            _experimentalPropertiesPanel.FolderChanged += async (_, __) =>
+            {
+                _experimentalPropertiesSaveTimer.Stop();
+                (_selectionTree ?? _tree).CurrentEditorOwner?.EndEdit(applyChanges: true);
+                await SaveExperimentalPropertiesAsync();
+            };
             _experimentalPropertiesPanel.ColorChanged += async (_, __) =>
             {
                 var targets = GetSelectedPropertyTargets(GetCurrentItem());
@@ -3017,6 +3023,12 @@ namespace DocSets
 
             if (rootNameChanged)
                 BeginInvoke(new Action(RefreshGroupsStrip));
+
+            if (e.Kind == DocumentTreeChangeKind.PropertyChanged && e.PropertyName == nameof(DocumentItem.Name))
+            {
+                _propertiesPanel.RefreshName(e.Item);
+                _experimentalPropertiesPanel.RefreshName(e.Item);
+            }
 
             if (e.Kind == DocumentTreeChangeKind.PropertyChanged &&
                 (e.PropertyName == nameof(DocumentItem.CreatedAtUtc) ||
