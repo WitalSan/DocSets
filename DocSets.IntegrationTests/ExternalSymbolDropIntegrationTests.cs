@@ -2,6 +2,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -78,7 +79,11 @@ namespace DocSets.Tests
                 dialog.Show();
                 var tabs = (TabControl)dialog.Controls.Find("LinkTabs", true)[0];
                 var json = dialog.Controls.Find("LinkJson", true)[0];
+                var caption = (TextBox)dialog.Controls.Find("caption", true)[0];
                 Assert.Equal("Text", tabs.SelectedTab.Text);
+                Assert.Equal("Пример", caption.Text);
+                caption.Text = "Новый текст";
+                Assert.True(json.Text.Contains("\"caption\": \"Новый текст\""));
                 tabs.SelectedIndex = 1;
                 var kind = (ComboBox)dialog.Controls.Find("kind", true)[0];
                 kind.SelectedIndex = 1;
@@ -110,6 +115,25 @@ namespace DocSets.Tests
                 json.Text = validJson;
                 dialog.AcceptButton.PerformClick();
                 Assert.Equal("https://docsets.local/symbol/Sample%7CSample.Worker.Stop", dialog.Href);
+                Assert.Equal("Новый текст", dialog.Caption);
+            }
+
+            using (var dialog = new NoteLinkDialog("https://example.test/", "Пример", null, "https://example.test/"))
+            {
+                dialog.Show();
+                var json = dialog.Controls.Find("LinkJson", true)[0];
+                json.Text = json.Text.Replace("Пример", "Из JSON");
+                Assert.Equal("Из JSON", dialog.Controls.Find("caption", true)[0].Text);
+                var kind = (ComboBox)dialog.Controls.Find("kind", true)[0];
+                kind.SelectedItem = "Просто текст";
+                Assert.True(json.Text.Contains("\"kind\": \"text\"") && !json.Text.Contains("\"target\""));
+                kind.SelectedItem = "URL";
+                Assert.True(json.Text.Contains("https://example.test/"));
+                kind.SelectedItem = "Просто текст";
+                dialog.AcceptButton.PerformClick();
+                Assert.Equal(DialogResult.OK, dialog.DialogResult);
+                Assert.True(dialog.Href == null && dialog.Bookmark == null);
+                Assert.Equal("Из JSON", dialog.Caption);
             }
 
             var link = DocumentLinkService.CreateEmbeddedBookmarkLink(CreateCodeBookmark("Run();"));
@@ -146,28 +170,62 @@ namespace DocSets.Tests
                 await WaitUntilAsync(() => editor.IsReady, "Jodit не инициализирован.");
                 await TestLineIndentAsync(editor);
                 await TestEmbeddedCodeBookmarkAsync(editor);
-                editor.LoadComment("<p>BeforeAfter</p>");
+                await TestRemoveLinkAsync(editor);
+                const string initialHtml = "<p>BeforeAfter</p><p>Earlier</p>";
+                editor.LoadComment(initialHtml);
                 await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()).Contains("BeforeAfter"),
                     "Jodit не загрузил исходный HTML.");
-                await editor.SetTestSelectionAsync(6);
                 var received = false;
                 editor.ExternalSymbolDropRequested += text =>
                 {
                     received = text == "Display";
                     editor.InsertResolvedLink(CreateLink());
                 };
+                await editor.SetTestSelectionAsync("BeforeAfterEarlier".Length);
+                var webView = editor.Controls.OfType<Microsoft.Web.WebView2.WinForms.WebView2>().Single();
+                await webView.ExecuteScriptAsync("document.execCommand('insertText', false, ' edit')");
+                var beforeDrop = await editor.GetCurrentCommentAsync();
+                Assert.True(beforeDrop.Contains(" edit"), "Jodit не вставил текст перед перетаскиванием.");
+                await editor.SetTestSelectionAsync(6);
                 var result = await editor.SimulateExternalTextDropAsync("Display");
                 AssertDropAccepted(result, "Jodit");
                 Assert.True(result.PreviewMoved, "Каретка вставки не переместилась за указателем.");
                 Assert.True(result.PreviewCleared, "Каретка вставки осталась после выхода или Drop.");
                 await WaitUntilAsync(() => received, "Jodit не передал Drop в общий C#-конвейер.");
-                await Task.Delay(300);
+                await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync())
+                    .Contains("symbol:test|DocSets.DocumentItem.Display"), "Jodit не вставил ссылку.");
                 var html = await editor.GetCurrentCommentAsync();
                 Assert.True(html.Contains("Before ") && html.Contains("DocumentItem.Display") &&
                             html.Contains(" After") && html.Contains("symbol:test|DocSets.DocumentItem.Display"),
                     "Jodit не вставил HTML-ссылку с пробелами. Получено: " + html);
                 Assert.True((await editor.GetFirstLinkFontFamilyAsync()).StartsWith("Consolas", StringComparison.OrdinalIgnoreCase));
+                await AssertDropUndoRedoAsync(editor, beforeDrop, html);
+                await editor.SimulateHistoryCommandAsync("undo");
+                await editor.SimulateHistoryCommandAsync("undo");
+                var undone = await editor.GetCurrentCommentAsync();
+                Assert.Equal(initialHtml, undone,
+                    "Предыдущее изменение должно отменяться отдельно от вставки ссылки. Получено: " + undone);
             }
+        }
+
+        private static async Task TestRemoveLinkAsync(JoditCommentControl editor)
+        {
+            const string original = "<p>До <a href=\"https://example.test/\"><strong>текст</strong></a> после</p>";
+            editor.LoadComment(original);
+            await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == original,
+                "Jodit не загрузил ссылку для преобразования в текст.");
+            var changed = false;
+            EventHandler onChange = (_, __) => changed = true;
+            editor.CommentChanged += onChange;
+            try
+            {
+                Assert.True(await editor.SimulateRemoveFirstLinkAsync());
+                await WaitUntilAsync(() => changed, "Снятие ссылки не пометило заметку изменённой.");
+            }
+            finally { editor.CommentChanged -= onChange; }
+            Assert.Equal("<p>До <strong>текст</strong> после</p>", await editor.GetCurrentCommentAsync());
+            await editor.SimulateHistoryCommandAsync("undo");
+            Assert.Equal(original, await editor.GetCurrentCommentAsync());
         }
 
         private static async Task TestLineIndentAsync(JoditCommentControl editor)
@@ -227,7 +285,8 @@ namespace DocSets.Tests
         private static async Task TestEmbeddedCodeBookmarkAsync(JoditCommentControl editor)
         {
             const string selectedCode = "if (ready)\r\n    Run();";
-            editor.LoadComment("<p>Code:</p>");
+            const string beforeDrop = "<p>Code:</p>";
+            editor.LoadComment(beforeDrop);
             await WaitUntilAsync(async () =>
                 (await editor.GetCurrentCommentAsync()).Contains("Code:"),
                 "Jodit не загрузил заметку для проверки ссылки на выделенный код.");
@@ -236,7 +295,10 @@ namespace DocSets.Tests
                 CreateCodeBookmark(selectedCode));
             string activatedLink = null;
             editor.LinkActivated += target => activatedLink = target;
-            editor.InsertEmbeddedBookmarkLink(codeLink);
+            void InsertCodeLink(string _) => editor.InsertEmbeddedBookmarkLink(codeLink);
+            editor.ExternalSymbolDropRequested += InsertCodeLink;
+            AssertDropAccepted(await editor.SimulateExternalTextDropAsync(selectedCode), "Jodit");
+            editor.ExternalSymbolDropRequested -= InsertCodeLink;
             await WaitUntilAsync(async () =>
             {
                 var value = await editor.GetCurrentCommentAsync();
@@ -246,6 +308,7 @@ namespace DocSets.Tests
                        !value.Contains(codeLink.Target);
             }, "Jodit не сохранил короткую ссылку и payload минимальной кодовой закладки.");
             var savedHtml = await editor.GetCurrentCommentAsync();
+            await AssertDropUndoRedoAsync(editor, beforeDrop, savedHtml);
             editor.LoadComment(savedHtml);
             await WaitUntilAsync(async () =>
                 (await editor.GetCurrentCommentAsync()).Contains(
@@ -270,6 +333,16 @@ namespace DocSets.Tests
             await editor.SimulateLinkPasteAsync(clipboardHtml, DocumentLinkService.ToMarkdown(codeLink));
             await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == savedHtml,
                 "Вставка ссылки должна создать тот же HTML, что и перетаскивание выделенного кода.");
+        }
+
+        private static async Task AssertDropUndoRedoAsync(JoditCommentControl editor, string beforeDrop, string afterDrop)
+        {
+            await editor.SimulateHistoryCommandAsync("undo");
+            Assert.Equal(beforeDrop, await editor.GetCurrentCommentAsync(),
+                "Undo должен отменить вставку ссылки за одну команду.");
+            await editor.SimulateHistoryCommandAsync("redo");
+            Assert.Equal(afterDrop, await editor.GetCurrentCommentAsync(),
+                "Redo должен восстановить ссылку и её содержимое за одну команду.");
         }
 
         private static DocumentItem CreateCodeBookmark(string selectedText) => new DocumentItem

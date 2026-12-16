@@ -28,19 +28,26 @@ namespace DocSets
             "vl:firstVisibleLineOffset", "x:selectedText"
         };
 
-        private static readonly string[] _kinds = { "url", "symbol", "file", "bookmark", "code" };
+        private static readonly string[] _kinds = { "url", "symbol", "file", "bookmark", "code", "text" };
         private static readonly string[] _bookmarkTypes = { "Symbol", "File", "Pin" };
 
         private readonly Label _error = new Label { AutoSize = true, ForeColor = Color.Firebrick };
         private readonly Scintilla _json;
         private readonly TabControl _tabs = new TabControl { Dock = DockStyle.Fill };
         private readonly TabPage _uiTab = new TabPage("UI");
+        private readonly TableLayoutPanel _commonFields = new TableLayoutPanel
+            { ColumnCount = 2, RowCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+        private readonly ComboBox _kindChoice = new ComboBox
+            { Name = "kind", Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+        private readonly TextBox _captionInput = new TextBox
+            { Name = "caption", Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical };
         private readonly string _originalHref;
         private readonly string _originalTarget;
         private readonly Func<string, DocumentLink, Task<DocumentLink>> _resolveTarget;
         private readonly Dictionary<string, JObject> _drafts = new Dictionary<string, JObject>();
         private JObject _data;
         private string _uiText;
+        private bool _updatingCommonFields;
 
         public string Caption { get; private set; }
         public string Href { get; private set; }
@@ -63,7 +70,7 @@ namespace DocSets
             _resolveTarget = resolveTarget;
             _data = CreateLinkData(href, caption, payload, target);
             ClientSize = new Size(720, 560);
-            MinimumSize = new Size(480, 320);
+            MinimumSize = new Size(480, 400);
 
             var layout = new TableLayoutPanel
             {
@@ -84,6 +91,8 @@ namespace DocSets
             _json.Margins[0].Type = MarginType.Number;
             Shown += (_, __) => UpdateLineNumberWidth();
             _json.DpiChangedAfterParent += (_, __) => UpdateLineNumberWidth();
+            BuildCommonFields();
+            _json.TextChanged += (_, __) => ReadCommonFieldsFromJson();
             WriteText();
             var textTab = new TabPage("Text");
             textTab.Controls.Add(_json);
@@ -94,16 +103,11 @@ namespace DocSets
                 if (args.TabPage == _uiTab)
                     args.Cancel = !TryApply(() =>
                     {
-                        if (_json.Text != _uiText)
-                        {
-                            var data = ReadJson(_json.Text);
-                            ValidateFields(data, false);
-                            _drafts[(string)_data["kind"]] = _data;
-                            _data = data;
-                        }
+                        ReadJsonDraft();
                         BuildFields();
                     });
             };
+            AddRow(layout, _commonFields);
             AddRow(layout, _tabs, SizeType.Percent);
             AddRow(layout, _error);
             var buttons = new FlowLayoutPanel
@@ -161,7 +165,75 @@ namespace DocSets
         {
             _uiText = _data.ToString(Formatting.Indented);
             _json.Text = _uiText;
+            UpdateCommonFields();
             _error.Text = "";
+        }
+
+        private void BuildCommonFields()
+        {
+            _commonFields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _commonFields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            _commonFields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _commonFields.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+            _commonFields.Controls.Add(new Label
+                { Text = "Тип ссылки:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            _commonFields.Controls.Add(_kindChoice, 1, 0);
+            _commonFields.Controls.Add(new Label
+                { Text = "Текст ссылки:", AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Left }, 0, 1);
+            _commonFields.Controls.Add(_captionInput, 1, 1);
+            _kindChoice.Items.AddRange(new[] { "URL", "Символ", "Файл", "Закладка DocSets",
+                "Выделенный фрагмент кода", "Просто текст" });
+            _kindChoice.SelectedIndexChanged += async (_, __) =>
+            {
+                if (!_updatingCommonFields && _kindChoice.SelectedIndex >= 0)
+                    await ChangeKindAsync(_kinds[_kindChoice.SelectedIndex]);
+            };
+            _captionInput.TextChanged += (_, __) =>
+            {
+                if (_updatingCommonFields) return;
+                _data["caption"] = _captionInput.Text;
+                WriteText();
+            };
+        }
+
+        private void UpdateCommonFields()
+        {
+            _updatingCommonFields = true;
+            try
+            {
+                _kindChoice.SelectedIndex = Array.IndexOf(_kinds, (string)_data["kind"]);
+                var caption = (string)_data["caption"] ?? "";
+                if (_captionInput.Text != caption) _captionInput.Text = caption;
+            }
+            finally { _updatingCommonFields = false; }
+        }
+
+        private void ReadCommonFieldsFromJson()
+        {
+            try
+            {
+                ReadJsonDraft();
+                _commonFields.Enabled = _tabs.Enabled;
+                _error.Text = "";
+            }
+            catch (Exception exception) when (exception is JsonReaderException || exception is FormatException)
+            {
+                _commonFields.Enabled = false;
+                _error.Text = "Исправьте JSON, чтобы изменить тип или текст ссылки.";
+            }
+        }
+
+        private void ReadJsonDraft()
+        {
+            var text = _json.Text;
+            if (text == _uiText) return;
+            var data = ReadJson(text);
+            ValidateFields(data, false);
+            var previousKind = (string)_data["kind"];
+            if (previousKind != (string)data["kind"]) _drafts[previousKind] = _data;
+            _data = data;
+            _uiText = text;
+            UpdateCommonFields();
         }
 
         private void BuildFields()
@@ -175,18 +247,7 @@ namespace DocSets
             _uiTab.Controls.Add(fields);
 
             var kind = (string)_data["kind"];
-            var kindChoice = CreateChoice("kind", _kinds,
-                new[] { "URL", "Символ", "Файл", "Закладка DocSets", "Выделенный фрагмент кода" },
-                kind, async value => await ChangeKindAsync(value));
-            var kindRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
-            kindRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            kindRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            kindRow.Controls.Add(new Label
-            {
-                Text = "Тип ссылки:", AutoSize = true, Anchor = AnchorStyles.Left
-            }, 0, 0);
-            kindRow.Controls.Add(kindChoice, 1, 0);
-            AddRow(fields, kindRow);
+            if (kind == "text") return;
             var properties = new List<PropertyDescriptor>();
             var grid = new PropertyGrid
             {
@@ -202,7 +263,6 @@ namespace DocSets
             }
 
             const string general = "Ссылка";
-            AddProperty(_data, "caption", "Подпись", general, typeof(string));
             if (kind != "code")
             {
                 if (kind == "symbol" || kind == "file")
@@ -264,19 +324,6 @@ namespace DocSets
                 WriteText();
         }
 
-        private static ComboBox CreateChoice(string key, string[] values,
-            string[] labels, string current, Action<string> change)
-        {
-            var input = new ComboBox { Name = key, Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-            input.Items.AddRange(labels);
-            input.SelectedIndex = Array.IndexOf(values, current);
-            input.SelectedIndexChanged += (_, __) =>
-            {
-                if (input.SelectedIndex >= 0) change(values[input.SelectedIndex]);
-            };
-            return input;
-        }
-
         private async Task ChangeKindAsync(string kind)
         {
             if (!_tabs.Enabled) return;
@@ -285,6 +332,7 @@ namespace DocSets
             var previous = _data;
             _drafts[previousKind] = previous;
             _tabs.Enabled = false;
+            _commonFields.Enabled = false;
             var missingPath = false;
             try
             {
@@ -310,6 +358,7 @@ namespace DocSets
                     }
                 }
                 if (IsDisposed) return;
+                draft["caption"] = (string)previous["caption"] ?? "";
                 _data = draft;
                 WriteText();
                 BuildFields();
@@ -319,12 +368,13 @@ namespace DocSets
             {
                 if (IsDisposed) return;
                 _data = previous;
+                UpdateCommonFields();
                 BuildFields();
                 _error.Text = exception.Message;
             }
             finally
             {
-                if (!IsDisposed) _tabs.Enabled = true;
+                if (!IsDisposed) _tabs.Enabled = _commonFields.Enabled = true;
             }
         }
 
@@ -455,7 +505,11 @@ namespace DocSets
                 var target = ((string)data["target"] ?? "").Trim();
                 Caption = (string)data["caption"] ?? "";
                 Bookmark = null;
-                if (kind == "url")
+                if (kind == "text")
+                {
+                    Href = null;
+                }
+                else if (kind == "url")
                 {
                     if (target != _originalHref && (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
                         !(uri.Scheme == "http" || uri.Scheme == "https" || uri.Scheme == "mailto")))
@@ -517,6 +571,7 @@ namespace DocSets
             if (data["kind"]?.Type != JTokenType.String || !Array.Exists(_kinds, k => k == (string)data["kind"]))
                 throw new FormatException("Выберите допустимый тип в поле kind.");
             ValidateStrings(data, "caption", "target", "sourceId", "project", "symbol", "path", "type");
+            if ((string)data["kind"] == "text") return;
             if ((string)data["kind"] != "code")
             {
                 if (saving && string.IsNullOrWhiteSpace((string)data["target"]))

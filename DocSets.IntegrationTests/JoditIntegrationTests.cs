@@ -69,6 +69,7 @@ namespace DocSets.Tests
                         "Jodit не восстановил панель инструментов.");
 
                     await AssertOutliningAsync(editor);
+                    await AssertExternalUrlPasteAsync(editor);
 
                     var html =
                         "<h2 style=\"color:#c00000\">Проверка Jodit</h2>" +
@@ -398,6 +399,79 @@ namespace DocSets.Tests
             finally
             {
                 try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        private static async Task AssertExternalUrlPasteAsync(JoditCommentControl editor)
+        {
+            const string address = "https://example.test/browse/ISSUE-1411";
+            await SelectPlaceholderAsync("<p>X</p>");
+            await editor.SimulateLinkPasteAsync(string.Empty, address);
+            var linked = await editor.GetCurrentCommentAsync();
+            Assert.True(linked.Contains("<a href=\"" + address + "\">" + address + "</a>"), linked);
+
+            string activated = null;
+            Action<string> onLink = target => activated = target;
+            editor.LinkActivated += onLink;
+            try
+            {
+                await editor.SimulateFirstLinkClickAsync();
+                await WaitUntilAsync(() => activated == address, "Вставленная ссылка не открывает исходный адрес.");
+            }
+            finally { editor.LinkActivated -= onLink; }
+
+            await SelectPlaceholderAsync("<p>X</p>");
+            await editor.SimulateLinkPasteAsync(string.Empty, "  http://example.test/?a=1&b=2\r\n");
+            var query = await editor.GetCurrentCommentAsync();
+            Assert.True(query.Contains("<a href=\"http://example.test/?a=1&amp;b=2\">" +
+                "http://example.test/?a=1&amp;b=2</a>"), query);
+
+            const string emptyNote = "<p><br></p>";
+            var urlLink = "<a href=\"" + address + "\">" + address + "</a>";
+            foreach (var clipboard in new[]
+            {
+                (Html: string.Empty, Text: "\r\n" + address + "\r\n"),
+                (Html: string.Empty, Text: "\r\n\u200B" + address + "\u200E\r\n"),
+                (Html: "<p><span class=\"docsets-pasted-plain\"><br></span></p>" +
+                       "<p><span class=\"docsets-pasted-plain\">" + address + "</span></p>" + emptyNote,
+                    Text: "\r\n" + address + "\r\n")
+            })
+            {
+                editor.LoadComment(emptyNote);
+                await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == emptyNote,
+                    "Jodit не загрузил пустую заметку.");
+                await editor.SimulateLinkPasteAsync(clipboard.Html, clipboard.Text);
+                var pasted = await editor.GetCurrentCommentAsync();
+                Assert.True(pasted.Contains(urlLink), "URL в пустой заметке остался текстом. Получено: " + pasted);
+            }
+
+            await SelectPlaceholderAsync("<p>X</p>");
+            var formatted = "<a href=\"" + address + "\"><strong>Задача</strong></a>";
+            await editor.SimulateLinkPasteAsync(formatted, address);
+            Assert.True((await editor.GetCurrentCommentAsync()).Contains(formatted),
+                "Форматированная вставка заменила подпись или оформление ссылки.");
+
+            await SelectPlaceholderAsync("<p>X</p>");
+            await editor.SimulateMixedPasteAsync(string.Empty, address, string.Empty, "image/png", "unused.png", "text");
+            var plain = await editor.GetCurrentCommentAsync();
+            Assert.True(plain.Contains(address) && !plain.Contains("<a "), plain);
+
+            await SelectPlaceholderAsync("<pre><code>X</code></pre>");
+            await editor.SimulateLinkPasteAsync(string.Empty, address);
+            var code = await editor.GetCurrentCommentAsync();
+            Assert.True(code.Contains(address) && !code.Contains("<a "), code);
+
+            await SelectPlaceholderAsync("<p>X</p>");
+            await editor.SimulateLinkPasteAsync(string.Empty, "См. " + address);
+            var sentence = await editor.GetCurrentCommentAsync();
+            Assert.True(sentence.Contains("См. " + address) && !sentence.Contains("<a "), sentence);
+
+            async Task SelectPlaceholderAsync(string html)
+            {
+                editor.LoadComment(html);
+                await WaitUntilAsync(async () => (await editor.GetCurrentCommentAsync()) == html,
+                    "Jodit не загрузил текст для теста вставки ссылки.");
+                await editor.SetTestSelectionAsync(0, 1);
             }
         }
 

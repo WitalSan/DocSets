@@ -302,6 +302,16 @@ namespace DocSets
                 "if (!link) return false; link.dispatchEvent(new MouseEvent('click', " +
                 "{ bubbles:true, cancelable:true })); return true; })()");
 
+        internal async Task<bool> SimulateRemoveFirstLinkAsync()
+        {
+            var result = await webView.ExecuteScriptAsync(
+                "(() => { const link = document.querySelector('.jodit-wysiwyg a[href]'); " +
+                "if (!link) return false; link.dispatchEvent(new MouseEvent('contextmenu', { bubbles:true })); " +
+                "const data = window.docsetsReadContextLink(); " +
+                "return !!data && window.docsetsUpdateContextLink(data.href, null, data.caption, null); })()");
+            return JsonConvert.DeserializeObject<bool>(result);
+        }
+
         internal Task SimulateFirstNoteTagClickAsync()
             => webView.ExecuteScriptAsync(
                 "(() => { const icon = document.querySelector('.jodit-wysiwyg .docsets-note-tag-icon'); " +

@@ -1113,13 +1113,24 @@
 
   function insertPlainText(text) {
     if (!editor) return;
-    const escape = value => String(value || '').replace(/[&<>"']/g, char =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
     lastPastedPlainText = String(text || '');
     insertHtmlAndSelect(
       '<span class="docsets-pasted-plain">' +
-      escape(lastPastedPlainText) +
+      escapeHtml(lastPastedPlainText) +
       '</span>');
+  }
+
+  function insertPastedUrl(text) {
+    const address = text.trim();
+    if (!/^https?:\/\/[^\s<>"\\]+$/i.test(address)) return false;
+    try { new URL(address); } catch (_) { return false; }
+
+    const range = editorRange();
+    if (range && (outlineElement(range.startContainer)?.closest('pre, a') ||
+        outlineElement(range.endContainer)?.closest('pre, a'))) return false;
+    const escaped = escapeHtml(address);
+    lastPastedPlainText = address;
+    return insertHtmlAndSelect('<a href="' + escaped + '">' + escaped + '</a>');
   }
 
   const indentWidth = 4;
@@ -1821,7 +1832,9 @@
       event.stopImmediatePropagation();
       if (html) insertFormattedHtml(html, text);
       else if (images.length) insertImageFiles(images);
-      else if (text) insertPlainText(text);
+      else if (text) {
+        if (!insertPastedUrl(text)) insertPlainText(text);
+      }
       else send({ type: 'fileClipboard' });
     }, true);
     editable.addEventListener('dragover', event => {
@@ -1939,7 +1952,7 @@
       return {
         href: editingLink.getAttribute('href'),
         target: fromEditorLink(editingLink.getAttribute('href')),
-        caption: editingLink.textContent,
+        caption: editingLink.innerText,
         bookmark: editingLink.getAttribute('data-docsets-code-bookmark')
       };
     };
@@ -1949,15 +1962,25 @@
       editingLink = null;
       if (!editable.isContentEditable || !editable.contains(anchor) ||
           anchor.getAttribute('href') !== originalHref) return false;
-      if (anchor.textContent !== caption) anchor.textContent = caption;
-      anchor.setAttribute('href', href);
-      if (bookmark) anchor.setAttribute('data-docsets-code-bookmark', bookmark);
-      else {
-        anchor.removeAttribute('data-docsets-code-bookmark');
-        anchor.classList.remove('docsets-code-bookmark');
+      editor.history.updateStack();
+      const label = String(caption ?? '').replace(/\r\n?/g, '\n');
+      if (anchor.innerText !== label) {
+        if (anchor.closest('pre')) anchor.textContent = label;
+        else anchor.replaceChildren(...label.split('\n').flatMap((line, index) =>
+          index ? [document.createElement('br'), document.createTextNode(line)] : [document.createTextNode(line)]));
+      }
+      if (href === null) {
+        anchor.replaceWith(...anchor.childNodes);
+      } else {
+        anchor.setAttribute('href', href);
+        if (bookmark) anchor.setAttribute('data-docsets-code-bookmark', bookmark);
+        else {
+          anchor.removeAttribute('data-docsets-code-bookmark');
+          anchor.classList.remove('docsets-code-bookmark');
+        }
       }
       editor.synchronizeValues();
-      editor.events.fire('change', editor.value);
+      editor.history.updateStack();
       return true;
     };
 
@@ -2259,6 +2282,20 @@
     return true;
   };
 
+  function insertLinkWithHistory(html) {
+    const history = editor.history;
+    const before = history.snapshot.make();
+    if (history.startValue.html !== before.html) history.updateStack();
+    else history.startValue = before;
+
+    history.snapshot.transaction(() => {
+      editor.s.insertHTML(html);
+      editor.focus();
+    });
+    history.updateStack();
+    return true;
+  }
+
   window.docsetsInsertResolvedLink = link => {
     if (!editor || !link) return false;
     const caption = link.caption || link.target || 'Ссылка';
@@ -2275,12 +2312,8 @@
     }
     const prefix = before && !/\s/.test(before) ? ' ' : '';
     const suffix = after && !/\s/.test(after) ? ' ' : '';
-    const escape = value => String(value || '').replace(/[&<>"']/g, char =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-    editor.s.insertHTML(prefix + '<a href="' + escape(href) + '">' +
-      escape(caption) + '</a>' + suffix);
-    editor.focus();
-    return true;
+    return insertLinkWithHistory(prefix + '<a href="' + escapeHtml(href) + '">' +
+      escapeHtml(caption) + '</a>' + suffix);
   };
 
     window.docsetsInsertEmbeddedBookmarkLink = link => {
@@ -2343,10 +2376,7 @@
             '</pre>' +
             '<p><br></p>';
 
-        editor.s.insertHTML(html);
-        editor.focus();
-
-        return true;
+        return insertLinkWithHistory(html);
     };
 
     window.docsetsInsertEmbeddedBookmarkLink1 = link => {
@@ -2526,7 +2556,7 @@
   window.docsetsTestLinkPaste = (html, text) => {
     if (!editor) return false;
     const clipboardData = new DataTransfer();
-    clipboardData.setData('text/html', html);
+    if (html) clipboardData.setData('text/html', html);
     clipboardData.setData('text/plain', text);
     return !editor.editor.dispatchEvent(new ClipboardEvent('paste', {
       bubbles: true, cancelable: true, clipboardData
